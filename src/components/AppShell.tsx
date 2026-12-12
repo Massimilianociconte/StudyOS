@@ -1,4 +1,4 @@
-import { useEffect, useState, type PropsWithChildren } from "react";
+import { useCallback, useEffect, useState, type PropsWithChildren } from "react";
 import { format } from "date-fns";
 import { it } from "date-fns/locale";
 import { useShallow } from "zustand/react/shallow";
@@ -6,7 +6,7 @@ import type { AppView } from "../types";
 import { selectPreferences, useStudyStore } from "../store/useStudyStore";
 // Già nel bundle iniziale (lo importa useStudyStore): solo lo stato, mai shareSync o supabase.
 import { useSharedStore } from "../store/useSharedStore";
-import { QUICK_ADD_TEXT, SHARE_NOTICE_TEXT, SHELL_TEXT } from "../lib/labels";
+import { FOCUS_CLOCK_TEXT, QUICK_ADD_TEXT, SHARE_NOTICE_TEXT, SHELL_TEXT } from "../lib/labels";
 import { Icon } from "./Icon";
 import { ActionsMenu, Button, Drawer, IconButton, type PageAction } from "./ui";
 import { NotificationsBell } from "./NotificationsBell";
@@ -23,6 +23,9 @@ import { QUICK_ADD_EVENT, type QuickAddRequest } from "../lib/quickAdd";
 import { goToView } from "../hooks/useLinkedUiState";
 import { OPEN_NOTIFICATIONS_EVENT } from "../lib/openLink";
 import { PushPrompt } from "./PushPrompt";
+import { ActiveFocusClock } from "./ActiveFocusClock";
+import { useUiState } from "../lib/uiState";
+import { useFocusClockIdle } from "../hooks/useFocusClockIdle";
 
 // `short`: etichetta per la barra compatta dei tablet e per la barra in basso su telefono.
 // `hint`: cosa si trova nella sezione, in parole semplici (tooltip e foglio "Altro" su telefono).
@@ -95,7 +98,7 @@ const goToAdd = (mode: "event" | "material") =>
       ])
     : goToView("materials", [["materials.add", "link", "tab"]]);
 
-export function AppShell({ children }: PropsWithChildren) {
+export function AppShell({ children, focusClockAvailable }: PropsWithChildren<{ focusClockAvailable: boolean }>) {
   const siteConsentId = usePendingSiteConsent();
   // Modulo aperto da «Aggiungi» (o dalla Home): quello di Attività o di Materie.
   const [adding, setAdding] = useState<"task" | "subject" | null>(null);
@@ -114,6 +117,20 @@ export function AppShell({ children }: PropsWithChildren) {
   }, []);
   const [moreOpen, setMoreOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [clockOpen, setClockOpen] = useState(false);
+  const [clockAuto, setClockAuto] = useUiState("focusClock.auto", false);
+  const reviewingTimer = useStudyStore((state) => state.timerReview && state.timer.ended === true);
+  const clockBlocked = !focusClockAvailable || !!(adding || moreOpen || notificationsOpen || siteConsentId || reviewingTimer);
+  const showClock = clockOpen && !clockBlocked;
+  const openClock = useCallback(() => setClockOpen(true), []);
+  const closeClock = useCallback(() => setClockOpen(false), []);
+  useEffect(() => {
+    if (clockBlocked) closeClock();
+  }, [clockBlocked, closeClock]);
+  useFocusClockIdle({
+    enabled: clockAuto && !clockOpen && !clockBlocked,
+    onIdle: openClock
+  });
   // Conferma dell'aggiunta rapida (cosa si è creato e dove). Oggetto, non testo: la stessa frase detta
   // di nuovo riparte da capo.
   const [quickAddDone, setQuickAddDone] = useState<{ text: string } | null>(null);
@@ -342,6 +359,14 @@ export function AppShell({ children }: PropsWithChildren) {
                 onClick={() => void updateAppearance({ themeMode: settings.themeMode === "light" ? "dark" : "light" })}
                 className="hidden sm:grid"
               />
+              <IconButton
+                icon="Clock"
+                label={FOCUS_CLOCK_TEXT.open}
+                aria-haspopup="dialog"
+                aria-expanded={showClock}
+                disabled={clockBlocked}
+                onClick={openClock}
+              />
               <NotificationsBell onOpen={() => setNotificationsOpen(true)} />
               <button
                 type="button"
@@ -545,6 +570,7 @@ export function AppShell({ children }: PropsWithChildren) {
         </DeferredPart>
       ) : null}
       <StudyTimerWatcher />
+      {showClock ? <ActiveFocusClock autoEnabled={clockAuto} onAutoChange={setClockAuto} onClose={closeClock} /> : null}
       {adding === "task" ? (
         <DeferredPart>
           <TaskModal

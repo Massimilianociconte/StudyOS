@@ -77,6 +77,15 @@ export const QUICK_ADD_TEXT = {
   }
 } as const;
 
+export const FOCUS_CLOCK_TEXT = {
+  title: "Orologio",
+  open: "Apri orologio",
+  close: "Chiudi orologio",
+  paused: "In pausa",
+  auto: "Apri dopo 5 min di inattività",
+  noSubject: "Sessione di studio"
+} as const;
+
 /** Struttura dell'app: blocco con la password dell'app (barra laterale e foglio «Altro» sui telefoni). */
 export const SHELL_TEXT = {
   lock: "Blocca StudyOS",
