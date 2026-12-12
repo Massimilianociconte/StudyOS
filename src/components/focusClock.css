@@ -1,0 +1,142 @@
+/* La tavolozza notturna resta la stessa anche con StudyOS in tema chiaro. */
+.focus-clock {
+  position: fixed;
+  inset: 0;
+  /* Sopra anteprime e menu (60), sotto le conferme del connettore (70). */
+  z-index: 65;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: clamp(4px, 1vmin, 16px);
+  padding: calc(env(safe-area-inset-top) + clamp(6px, 1.8vmin, 24px))
+    calc(env(safe-area-inset-right) + 2.7vw)
+    calc(env(safe-area-inset-bottom) + clamp(6px, 1.8vmin, 24px))
+    calc(env(safe-area-inset-left) + 2.7vw);
+  background: #000;
+  color: #aaa;
+  color-scheme: dark;
+  --focus-ring: #eee;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-clock__bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.focus-clock__close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: #aaa;
+  background: #131313;
+}
+
+.focus-clock__close:hover {
+  background: #252525;
+  color: white;
+}
+
+.focus-clock__session {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: min(22rem, 72%);
+  font-size: clamp(0.8125rem, 2vmin, 1.25rem);
+  line-height: 1.25;
+  font-weight: 600;
+  padding: 0.4em 0.85em;
+  border-radius: 0.8em;
+  background: #111;
+}
+
+.focus-clock__session strong {
+  color: #ddd;
+  font-size: 1.25em;
+}
+
+.focus-clock__session strong span {
+  font-size: 0.8em;
+}
+
+.focus-clock__face {
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 95%;
+  justify-self: center;
+  min-height: 0;
+  gap: 5%;
+  color: #a6a6a6;
+}
+
+.focus-clock__tile {
+  position: relative;
+  flex: none;
+  width: min(42vw, calc(100vh - 148px));
+  width: min(47.5cqw, 100cqh);
+  aspect-ratio: 1;
+  border-radius: 12%;
+  overflow: hidden;
+  background: #101010;
+}
+
+.focus-clock__tile svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+/* Si muove solo la tessera che cambia, mai al tic dei secondi. */
+@media (prefers-reduced-motion: no-preference) {
+  .focus-clock__tile::after {
+    content: "";
+    position: absolute;
+    inset: 50% 0 0;
+    background: #000;
+    transform-origin: top;
+    animation: focus-clock-flap 260ms ease-out both;
+  }
+}
+
+@keyframes focus-clock-flap {
+  from { transform: scaleY(0); opacity: 0.45; }
+  to { transform: scaleY(1); opacity: 0; }
+}
+
+.focus-clock__auto {
+  display: inline-flex;
+  align-items: center;
+  justify-self: center;
+  min-height: 44px;
+  gap: 0.7em;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 500;
+  touch-action: manipulation;
+}
+
+.focus-clock__auto input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: #bbb;
+}
+
+@media (orientation: portrait) {
+  .focus-clock__face {
+    flex-direction: column;
+  }
+
+  .focus-clock__tile {
+    width: min(88vw, calc(50vh - 90px));
+    width: min(100cqw, 47.5cqh);
+  }
+}

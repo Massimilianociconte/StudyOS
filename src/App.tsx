@@ -178,7 +178,7 @@ export default function App() {
   if (locked) return <LockScreen />;
 
   return (
-    <AppShell>
+    <AppShell focusClockAvailable={!error}>
       {error ? (
         <div className="soft-panel border border-[var(--danger-border)] p-6 text-[var(--danger-text)]">{error}</div>
       ) : (

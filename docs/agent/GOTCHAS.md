@@ -856,3 +856,11 @@
   provarne la posizione forzalo per poco nel codice e rimettilo prima di finire.
 - Intestazione di pagina con due pulsanti con testo e un'icona: sul telefono non stanno in 343 px. Usa
   `SectionTitle aside` per l'icona invece di lasciarla andare a capo da sola.
+
+- Orologio a schermo intero: è una vista della PWA, non un salvaschermo di sistema.
+  L'avvio automatico dopo cinque minuti è disattivato di default e salvato solo
+  sul dispositivo. Quando la pagina è nascosta non parte né recupera il tempo
+  trascorso fuori dall'app. L'orologio legge il timer già esistente e non salva
+  sessioni, non comanda il timer e non forza lo schermo a restare acceso. Per
+  collaudarlo offline con un server Vite locale: `node tests/browser/focus-clock.mjs`
+  (Chromium di Playwright; `STUDYOS_ENGINE=webkit` per WebKit).
