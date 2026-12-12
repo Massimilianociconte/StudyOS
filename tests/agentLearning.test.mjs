@@ -414,6 +414,8 @@ test("1000 schede: elenco paginato sotto il limite di risposta, statistiche in t
     revision: 1,
     ...stamp
   }));
+  const now = Date.now();
+  const daysFromNow = (days) => new Date(now + days * 86_400_000).toISOString();
   const states = cards.slice(0, 600).map((card, i) => ({
     id: card.id,
     ownerId: "",
@@ -423,9 +425,9 @@ test("1000 schede: elenco paginato sotto il limite di risposta, statistiche in t
     lapses: i % 7 === 0 ? 3 : 0,
     ease: 2.3,
     intervalDays: 3,
-    due: i % 2 ? "2026-11-10T08:00:00.000Z" : "2026-12-10T08:00:00.000Z",
+    due: daysFromNow(i % 2 ? -1 : 1),
     lastResult: i % 5 === 0 ? "wrong" : "correct",
-    lastReviewedAt: "2026-11-07T08:00:00.000Z",
+    lastReviewedAt: daysFromNow(i % 2 ? -4 : -2),
     correct: 2,
     wrong: i % 5 === 0 ? 1 : 0,
     doubt: 0,
