@@ -2,10 +2,15 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   GCAL_TAG,
+  GTASK_TAG,
   gcalSourceUid,
+  gtaskSourceUid,
   isGcalEvent,
+  isGoogleImportedEvent,
+  isGtaskEvent,
   parseGoogleRRule,
-  planGoogleSync
+  planGoogleSync,
+  planGoogleTasksSync
 } from "../src/lib/googleCalendar.ts";
 import { handleGcal } from "../worker/gcal.ts";
 
@@ -219,6 +224,104 @@ describe("googleCalendar mapping and incremental sync", () => {
     });
     assert.deepEqual(deleted.deletes, [enrichedGoogle.id]);
     assert.equal(deleted.deleted, 1);
+  });
+
+  it("imports Google Tasks with due date as all-day calendar events, syncs completion/deletions, skips undated tasks, and never touches calendar events", () => {
+    const calendarEvent = {
+      id: "cal-1",
+      createdAt: NOW,
+      updatedAt: NOW,
+      archived: false,
+      tags: [GCAL_TAG],
+      title: "Lezione",
+      description: "",
+      category: "personal",
+      color: "#4285F4",
+      priority: "medium",
+      start: "2026-12-16T09:00:00.000Z",
+      end: "2026-12-16T10:00:00.000Z",
+      status: "planned",
+      checklist: [],
+      attachmentIds: [],
+      notes: "",
+      links: [],
+      sourceUid: gcalSourceUid("primary", "ev-1")
+    };
+
+    const plan = planGoogleTasksSync({
+      existingEvents: [calendarEvent],
+      listId: "@default",
+      listTitle: "Le mie attività",
+      defaultCategory: "personal",
+      timeZone: "Europe/Rome",
+      now: NOW,
+      newId: seqId(),
+      items: [
+        {
+          id: "t1",
+          title: "Chiamare segreteria",
+          notes: "Chiedere ricevuta",
+          status: "needsAction",
+          due: "2026-12-17T00:00:00.000Z",
+          webViewLink: "https://tasks.google.com/task/t1"
+        },
+        {
+          id: "t2",
+          title: "Comprare quaderno",
+          status: "completed",
+          due: "2026-12-18T00:00:00.000Z"
+        },
+        {
+          id: "t3",
+          title: "Senza data",
+          status: "needsAction"
+        },
+        {
+          id: "t4",
+          title: "Eliminato",
+          status: "needsAction",
+          due: "2026-12-19T00:00:00.000Z",
+          deleted: true
+        }
+      ]
+    });
+
+    assert.equal(plan.added, 2);
+    assert.equal(plan.deletes.length, 0);
+    const t1 = plan.puts.find((e) => e.sourceUid === gtaskSourceUid("@default", "t1"));
+    const t2 = plan.puts.find((e) => e.sourceUid === gtaskSourceUid("@default", "t2"));
+    assert.ok(t1);
+    assert.ok(t2);
+    assert.equal(t1.allDay, true);
+    assert.equal(t1.status, "planned");
+    assert.equal(t1.description, "Chiedere ricevuta");
+    assert.ok(t1.tags.includes(GTASK_TAG));
+    assert.equal(isGtaskEvent(t1), true);
+    assert.equal(isGoogleImportedEvent(t1), true);
+    assert.equal(t2.status, "done");
+
+    // Re-sync dove t2 è stato rimosso da Google Tasks: elimina t2 ma NON calendarEvent né t1
+    const second = planGoogleTasksSync({
+      existingEvents: [calendarEvent, t1, t2],
+      listId: "@default",
+      defaultCategory: "personal",
+      timeZone: "Europe/Rome",
+      now: "2026-12-15T11:00:00.000Z",
+      newId: seqId(),
+      items: [
+        {
+          id: "t1",
+          title: "Chiamare segreteria",
+          notes: "Chiedere ricevuta",
+          status: "completed",
+          due: "2026-12-17T00:00:00.000Z",
+          webViewLink: "https://tasks.google.com/task/t1"
+        }
+      ]
+    });
+    assert.equal(second.updated, 1);
+    assert.equal(second.puts[0].status, "done");
+    assert.deepEqual(second.deletes, [t2.id]);
   });
 });
 

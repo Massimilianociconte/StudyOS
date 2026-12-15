@@ -111,6 +111,16 @@ export function GoogleCalendarDrawer({ open, onClose }: Props) {
     await updateGoogleCalendarPreferences({ autoSync: checked });
   };
 
+  const handleSyncTasksToggle = async (checked: boolean) => {
+    setError("");
+    setFeedback("");
+    try {
+      await updateGoogleCalendarPreferences({ syncTasks: checked });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Aggiornamento Google Tasks non riuscito.");
+    }
+  };
+
   const handleCategoryChange = async (category: EventCategory) => {
     setError("");
     await updateGoogleCalendarPreferences({ defaultCategory: category });
@@ -215,7 +225,7 @@ export function GoogleCalendarDrawer({ open, onClose }: Props) {
                 <Button
                   variant="primary"
                   icon="RefreshCw"
-                  disabled={syncing || state.selectedCalendarIds.length === 0}
+                  disabled={syncing || (state.selectedCalendarIds.length === 0 && !state.syncTasks)}
                   onClick={handleSyncNow}
                 >
                   {syncing ? T.syncingBtn : T.syncNowBtn}
@@ -235,6 +245,32 @@ export function GoogleCalendarDrawer({ open, onClose }: Props) {
                 onChange={(event) => void handleAutoSyncToggle(event.target.checked)}
               />
             </label>
+
+            <div className="grid grid-cols-1 gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-4 py-3">
+              <label className="flex cursor-pointer items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-[var(--text)]">{T.syncTasksLabel}</p>
+                  <p className="mt-0.5 text-xs text-[var(--muted)]">{T.syncTasksHint}</p>
+                </div>
+                <input
+                  type="checkbox"
+                  className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                  checked={state.syncTasks}
+                  disabled={syncing}
+                  onChange={(event) => void handleSyncTasksToggle(event.target.checked)}
+                />
+              </label>
+              {state.syncTasks && state.tasksScopeMissing ? (
+                <div className="mt-1 grid grid-cols-1 gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+                  <p className="text-xs text-[var(--muted)]">{T.tasksScopeMissingHint}</p>
+                  <div>
+                    <Button variant="soft" icon="Link" disabled={connecting} onClick={handleConnect}>
+                      {connecting ? T.connectingBtn : T.authorizeTasksBtn}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
 
             <Field label={T.calendarsLabel}>
               <p className="mb-2 text-xs text-[var(--muted)]">{T.calendarsHint}</p>

@@ -30,6 +30,9 @@ import { normalizeExternalUrl } from "./safeUrl";
 export const GCAL_UID_PREFIX = "gcal:";
 export const GCAL_DEFAULT_COLOR = "#4285F4";
 export const GCAL_TAG = "Google Calendar";
+export const GTASK_UID_PREFIX = "gtask:";
+export const GTASK_DEFAULT_COLOR = "#1A73E8";
+export const GTASK_TAG = "Google Tasks";
 
 /** Palette standard Google Calendar event colorId (1..11). */
 const GCAL_EVENT_COLORS: Record<string, string> = {
@@ -113,6 +116,18 @@ export const gcalSourceUid = (calendarId: string, eventId: string) =>
 
 export const isGcalEvent = (event: Pick<CalendarEvent, "sourceUid">) =>
   typeof event.sourceUid === "string" && event.sourceUid.startsWith(GCAL_UID_PREFIX);
+
+export const gtaskListPrefix = (listId: string) =>
+  `${GTASK_UID_PREFIX}${encodeURIComponent(listId)}:`;
+
+export const gtaskSourceUid = (listId: string, taskId: string) =>
+  `${gtaskListPrefix(listId)}${taskId}`;
+
+export const isGtaskEvent = (event: Pick<CalendarEvent, "sourceUid">) =>
+  typeof event.sourceUid === "string" && event.sourceUid.startsWith(GTASK_UID_PREFIX);
+
+export const isGoogleImportedEvent = (event: Pick<CalendarEvent, "sourceUid">) =>
+  isGcalEvent(event) || isGtaskEvent(event);
 
 export const gcalCalendarIdOf = (event: Pick<CalendarEvent, "sourceUid">): string | null => {
   if (!isGcalEvent(event) || !event.sourceUid) return null;
@@ -556,6 +571,148 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
 
   return {
     puts: [...putsById.values()],
+    deletes: [...deleteIds],
+    added,
+    updated,
+    deleted: deleteIds.size
+  };
+}
+
+// ---------------------------------------------------------------------------------------
+// Google Tasks API v1 -> eventi giornalieri nel Calendario StudyOS
+// ---------------------------------------------------------------------------------------
+
+export interface GoogleTaskListInfo {
+  id: string;
+  title: string;
+}
+
+export interface GoogleTaskItem {
+  id: string;
+  title?: string;
+  notes?: string;
+  status?: "needsAction" | "completed" | string;
+  /** RFC 3339 (Google Tasks API v1 usa YYYY-MM-DDT00:00:00.000Z per la data di scadenza). */
+  due?: string;
+  deleted?: boolean;
+  hidden?: boolean;
+  webViewLink?: string;
+  updated?: string;
+}
+
+export interface PlanGoogleTasksSyncInput {
+  existingEvents: readonly CalendarEvent[];
+  listId: string;
+  listTitle?: string;
+  defaultCategory?: EventCategory;
+  timeZone?: string;
+  items: readonly GoogleTaskItem[];
+  now: string;
+  newId: () => string;
+}
+
+const ensureTag = (tags: readonly string[] | undefined, tag: string): string[] => {
+  const next = Array.isArray(tags) ? [...tags] : [];
+  if (!next.includes(tag)) next.push(tag);
+  return next;
+};
+
+/**
+ * Converte i Google Tasks con data (`due`) di una lista in eventi giornalieri di StudyOS,
+ * così i promemoria creati con Assistente Google appaiono nel calendario esattamente come su Google Calendar.
+ */
+export function planGoogleTasksSync(input: PlanGoogleTasksSyncInput): GoogleSyncPlan {
+  const {
+    existingEvents,
+    listId,
+    defaultCategory = "personal",
+    timeZone,
+    items,
+    now,
+    newId
+  } = input;
+
+  const prefix = gtaskListPrefix(listId);
+  const zone = resolveZone(timeZone);
+  const existingByUid = new Map<string, CalendarEvent>();
+
+  for (const event of existingEvents) {
+    if (event.sourceUid?.startsWith(prefix)) {
+      existingByUid.set(event.sourceUid, event);
+    }
+  }
+
+  const puts: CalendarEvent[] = [];
+  const deleteIds = new Set<string>();
+  const seenUids = new Set<string>();
+  let added = 0;
+  let updated = 0;
+
+  for (const item of items) {
+    if (!item || typeof item.id !== "string" || !item.id.trim()) continue;
+    if (item.deleted || item.hidden) continue;
+
+    const dueDate = typeof item.due === "string" ? item.due.slice(0, 10) : "";
+    if (!isCivilDate(dueDate)) continue;
+
+    const uid = gtaskSourceUid(listId, item.id);
+    seenUids.add(uid);
+
+    const existing = existingByUid.get(uid);
+    const range = allDayTimes(dueDate, dueDate, zone);
+    const safeLink = normalizeExternalUrl(item.webViewLink);
+    const nextStatus: CalendarEvent["status"] = item.status === "completed" ? "done" : "planned";
+
+    const nextEvent: CalendarEvent = {
+      id: existing?.id ?? newId(),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      archived: false,
+      tags: ensureTag(existing?.tags, GTASK_TAG),
+      title: (item.title ?? "").trim() || "Promemoria Google",
+      description: (item.notes ?? "").trim(),
+      category: existing?.category ?? defaultCategory,
+      subjectId: existing?.subjectId,
+      color: existing?.colorCustom ? existing.color : GTASK_DEFAULT_COLOR,
+      colorCustom: existing?.colorCustom ?? true,
+      priority: existing?.priority ?? "medium",
+      start: range.start,
+      end: range.end,
+      allDay: true,
+      recurrence: "none",
+      recurrenceUntil: undefined,
+      repeat: undefined,
+      repeatLegacy: undefined,
+      timeZone: zone,
+      status: nextStatus,
+      checklist: existing?.checklist ?? [],
+      attachmentIds: existing?.attachmentIds ?? [],
+      cover: existing?.cover,
+      notes: existing?.notes ?? "",
+      links: safeLink ? [safeLink] : [],
+      goalId: existing?.goalId,
+      location: existing?.location,
+      reminders: existing?.reminders,
+      sourceUid: uid
+    };
+
+    if (!existing) {
+      puts.push(nextEvent);
+      added += 1;
+    } else if (!eventsEqualContent(existing, nextEvent)) {
+      puts.push(nextEvent);
+      updated += 1;
+    }
+  }
+
+  for (const [uid, existing] of existingByUid.entries()) {
+    if (!seenUids.has(uid)) {
+      deleteIds.add(existing.id);
+    }
+  }
+
+  return {
+    puts,
     deletes: [...deleteIds],
     added,
     updated,
