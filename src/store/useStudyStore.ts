@@ -48,8 +48,9 @@ import type {
   Task,
   UserSettings
 } from "../types";
-import { DEFAULT_PREFERENCES, PREFERENCES_ID, SETTINGS_SCHEMA_VERSION, createEmptySnapshot, defaultSettings } from "../data/defaults";
-import { clearUiState, readDeviceUiState, readTabUiState } from "../lib/uiState";
+import { DEFAULT_PREFERENCES, PREFERENCES_ID, createEmptySnapshot, defaultSettings } from "../data/defaults";
+import { startView, upgradeSettings } from "./startupSettings";
+import { clearUiState } from "../lib/uiState";
 import { clearProfileStorage } from "../lib/deviceStorage";
 import { AUTH_STORAGE_KEYS } from "../lib/deviceSignOut";
 import { resetPushLocal } from "../lib/pushLocal";
@@ -64,7 +65,7 @@ import { recordedSubjectIds } from "../lib/grades";
 import { collectionTable, dataTables, db, readSnapshotFromDb } from "../lib/db";
 import { decryptWithKey, deriveVaultKey, encryptWithKey, makePassphraseVerifier, verifyPassphrase } from "../lib/crypto";
 import { checkNewFile, withStoredFile } from "../lib/attachments";
-import { clearLocalFiles, forgetMaterialFile, ingestEmbeddedFiles, saveLocalFile, sealLocalFiles, unsealLocalFiles } from "../lib/attachmentFiles";
+import { forgetKeysOnLock, clearLocalFiles, forgetMaterialFile, ingestEmbeddedFiles, saveLocalFile, sealLocalFiles, unsealLocalFiles } from "../lib/attachmentFiles";
 import { normalizeTaskPatch, taskStatusTransitionPatch } from "../lib/taskTimer";
 import {
   COLLECTIONS,
@@ -440,52 +441,6 @@ export const snapshotFromState = (state: CollectionsState): StudySnapshot => ({
 });
 
 // Record (non array) per avere un errore di compilazione se si aggiunge una vista senza elencarla.
-const APP_VIEWS: Record<AppView, true> = {
-  dashboard: true,
-  calendar: true,
-  tasks: true,
-  study: true,
-  subjects: true,
-  exams: true,
-  career: true,
-  materials: true,
-  goals: true,
-  stats: true,
-  barb: true,
-  groups: true,
-  sharing: true,
-  learn: true,
-  settings: true
-};
-
-const isAppView = (value: unknown): value is AppView => typeof value === "string" && Object.hasOwn(APP_VIEWS, value);
-
-/**
- * Sezione con cui aprire l'app: dopo un refresh (anche forzato) quella in cui era la scheda;
- * in una scheda nuova la "Vista iniziale" delle impostazioni ("last" = ultima usata qui).
- */
-const startView = (settings: UserSettings): AppView => {
-  const tabView = readTabUiState("view");
-  if (isAppView(tabView)) return tabView;
-  if (settings.initialView === "last") {
-    const lastView = readDeviceUiState("view");
-    return isAppView(lastView) ? lastView : "dashboard";
-  }
-  return isAppView(settings.initialView) ? settings.initialView : "dashboard";
-};
-
-/** Migrazioni una tantum delle impostazioni locali (lo schemaVersion salvato decide). */
-const upgradeSettings = (saved: UserSettings): UserSettings => {
-  const settings = { ...defaultSettings(), ...saved };
-  if ((saved.schemaVersion ?? 1) < 2) {
-    // Prima "Vista iniziale" era solo fissa, con "dashboard" predefinita: chi non l'aveva cambiata
-    // riapre ora l'ultima sezione usata. Una scelta diversa dalla dashboard resta com'era.
-    if (settings.initialView === "dashboard") settings.initialView = "last";
-  }
-  settings.schemaVersion = SETTINGS_SCHEMA_VERSION;
-  return settings;
-};
-
 const applySnapshot = (snapshot: Partial<StudySnapshot>): CollectionsState => {
   const collections = normalizeCollections(snapshot);
   return { ...collections, examPlans: collections.examPlans.map(normalizeExamPlan).filter((plan): plan is ExamPlan => plan !== null) };
@@ -2442,6 +2397,8 @@ export const useStudyStore = create<StudyState>((set, get) => {
     }
   };
 });
+
+useStudyStore.subscribe(forgetKeysOnLock);
 
 // Preferenze arrivate da fuori (avvio, sblocco, altro dispositivo via cloud, cambio account): il tema
 // dell'account diventa anche quello del dispositivo, così l'avvio e la schermata di blocco lo mostrano

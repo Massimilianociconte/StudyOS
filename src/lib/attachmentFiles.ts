@@ -60,23 +60,14 @@ const fileTables = () => [db.attachmentFiles, db.attachmentBytes] as const;
 // appena la sessione risulta bloccata si dimenticano (il blocco vale anche per i file).
 
 const knownKeys = new Map<string, VaultKey>();
-let lockWatch = false;
 
 const rememberKey = (key: VaultKey) => {
   knownKeys.set(key.salt, key);
-  if (lockWatch) return;
-  lockWatch = true;
-  // Al blocco del vault le chiavi tenute qui si dimenticano subito. import(): lo store importa questo
-  // modulo, un import statico al contrario sarebbe circolare.
-  void import("../store/useStudyStore")
-    .then(({ useStudyStore }) =>
-      useStudyStore.subscribe((state, previous) => {
-        if (state.locked && !previous.locked) knownKeys.clear();
-      })
-    )
-    .catch(() => {
-      lockWatch = false;
-    });
+};
+
+// Lo store registra questo osservatore sincrono all'avvio, senza import circolari.
+export const forgetKeysOnLock = (state: { locked: boolean }, previous: { locked: boolean }) => {
+  if (state.locked && !previous.locked) knownKeys.clear();
 };
 
 /** Il vault com'è adesso; se è bloccato, nessuna chiave resta in memoria qui. */

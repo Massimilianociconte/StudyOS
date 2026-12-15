@@ -31,7 +31,7 @@ La «Password dell'app» cifra solo la copia sul dispositivo (vedi sotto).
 | Connettore remoto degli assistenti | `studyos_agent_grants`, `studyos_agent_audit`, `studyos_agent_requests` | Del segreto solo l'impronta (hash). Il registro tiene le versioni prima e dopo di ogni modifica dell'assistente per 90 giorni, per poterla annullare. Le condivisioni chieste dall'assistente (strumento, dati ed esito) restano almeno 7 giorni: si cancellano alla richiesta successiva |
 | Timer di studio | `studyos_timer_states` | Lo stato del timer dell'account (una riga): materia, modalità, tempi. Leggibile solo da te |
 | Account | Supabase Auth (`auth.users`, `auth.sessions`) | Email, impronta della password, sessioni aperte |
-| Copia di sicurezza scaricata | File sul tuo dispositivo | Cifrata solo se scegli una password quando la scarichi |
+| Copia di sicurezza scaricata | File sul tuo dispositivo | Cifrata solo se scegli una password quando la scarichi. Le nuove copie protette includono profilo e impostazioni nella parte cifrata. Formato, versione, ambito e data di esportazione restano leggibili. Le copie precedenti possono contenere il profilo in chiaro anche con password |
 
 ## Chi può leggere
 

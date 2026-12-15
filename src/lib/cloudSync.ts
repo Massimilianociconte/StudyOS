@@ -25,9 +25,10 @@ import {
   outboxKey,
   requestPersist,
   rewriteLocalCopy,
+  retryStoredTie,
   subscribeLocalChanges
 } from "./persistence";
-import { chunkBySize, indexCollections, legacySnapshotToRows, newerCopy, planMerge, planOrphanPuts, tieBreakStamp, wellFormedForJsonb, type PendingOutbox, type RemoteRow } from "./syncMerge";
+import { chunkBySize, deletionTieStamp, indexCollections, legacySnapshotToRows, newerCopy, planMerge, planOrphanPuts, tieBreakStamp, wellFormedForJsonb, type PendingOutbox, type RemoteRow } from "./syncMerge";
 import { PERSONAL_COLLECTIONS, accountSwitchBlock, accountSwitchStep, personalRemovals, type AccountSwitchChoice } from "./accountSwitch";
 import { countOutbox, discardable, parkedRow, stuckItems, type StuckItem } from "./stuckOutbox";
 import { ACCOUNT_TEXT } from "./labels/account";
@@ -288,6 +289,20 @@ const mergeRows = async (userId: string, rows: RemoteRow[], force: boolean, acco
   // le righe arrivate tardi non devono riempire di nuovo il dispositivo appena svuotato.
   assertSameSession(userId);
   const pending = new Map<string, PendingOutbox>(outbox.map((row) => [row.key, { deleted: row.deleted, deletedAt: row.deletedAt }]));
+  if (!force && outbox.length && !singleActiveTab() && useStudyStore.getState().settings.security.mode !== "vault") {
+    const incoming = new Set(rows.map((row) => `${row.entity_type}:${row.entity_id}`));
+    const foreign = outbox.filter((row) => !row.deleted && row.writer !== outboxWriter() && incoming.has(row.key));
+    if (foreign.length) {
+      const stored = await readStoredRows(foreign);
+      assertStoreReady();
+      assertSameSession(userId);
+      assertNoLocalReset();
+      for (const [key, entity] of stored) {
+        const queued = pending.get(key);
+        if (queued) queued.stored = entity;
+      }
+    }
+  }
   const collections = pickCollections(useStudyStore.getState());
   const plan = planMerge(rows, collections, pending, { force, accountWins, skip: skipServerBacked(rows, collections) });
   if (plan.changes.length) {
@@ -362,8 +377,18 @@ const singleActiveTab = () => typeof navigator !== "undefined" && typeof navigat
  * di qui riparte 1 ms dopo, come una modifica locale, e va alla passata successiva. Sblocca anche i
  * dispositivi già fermi su «Conflitto cloud irrisolto». false se non è un pareggio da sciogliere.
  */
-const breakTie = async (row: SyncOutboxRow, remote: RemoteRow) => {
-  if (row.deleted) return false;
+const breakTie = async (row: SyncOutboxRow, remote: RemoteRow, fromDisk: boolean) => {
+  if (fromDisk) return retryStoredTie(row, remote, assertStoreReady);
+  if (row.deleted) {
+    const deletedAt = deletionTieStamp(row, remote);
+    if (!deletedAt) return false;
+    return outboxTransaction(async () => {
+      const current = await db.syncOutbox.get(row.key);
+      if (!current?.deleted || current.queuedAt !== row.queuedAt || current.deletedAt !== row.deletedAt) return false;
+      await db.syncOutbox.put({ ...current, deletedAt });
+      return true;
+    });
+  }
   const list = pickCollections(useStudyStore.getState())[row.collection] as unknown as Array<{ id: string; updatedAt: string }>;
   const local = list.find((item) => item.id === row.entityId);
   const stamp = tieBreakStamp(local, remote);
@@ -392,10 +417,10 @@ const push = async (userId: string) => {
   const index = indexCollections(pickCollections(useStudyStore.getState()));
   const encoder = new TextEncoder();
 
-  const prepare = (row: SyncOutboxRow, entity: unknown) => {
+  const prepare = (row: SyncOutboxRow, entity: unknown, fromDisk = false) => {
     const payload = row.deleted ? { id: row.entityId, deletedAt: row.deletedAt ?? new Date(row.queuedAt / 1000).toISOString() } : wellFormedForJsonb(entity);
     const push: PushRow = { entity_type: row.entityType, entity_id: row.entityId, payload, deleted: row.deleted };
-    return { row, push, size: encoder.encode(JSON.stringify(push)).length };
+    return { row, push, fromDisk, size: encoder.encode(JSON.stringify(push)).length };
   };
   const orphans: SyncOutboxRow[] = [];
   // Voci accodate prima che il gruppo fosse pubblicato (o da una versione di prima): non partono.
@@ -414,7 +439,7 @@ const push = async (userId: string) => {
       outOfScope.push(row);
       return [];
     }
-    return [prepare(row, entity)];
+    return [prepare(row, entity, entity !== inMemory)];
   });
 
   if (orphans.length) {
@@ -426,7 +451,7 @@ const push = async (userId: string) => {
     const inScope = send.filter((item) => !isServerBacked(item.row.collection, item.entity, groupOf));
     outOfScope.push(...send.filter((item) => !inScope.includes(item)).map((item) => item.row));
     if (inScope.length) {
-      prepared.push(...inScope.map((item) => prepare(item.row, item.entity)));
+      prepared.push(...inScope.map((item) => prepare(item.row, item.entity, true)));
       prepared.sort((a, b) => a.row.queuedAt - b.row.queuedAt);
     }
     if (drop.length) {
@@ -477,7 +502,7 @@ const push = async (userId: string) => {
         if (remote) await mergeRows(userId, [remote], false);
         const pending = await db.syncOutbox.get(item.row.key);
         if (pending?.queuedAt !== item.row.queuedAt) continue;
-        if (remote && (await breakTie(item.row, remote))) {
+        if (remote && (await breakTie(item.row, remote, item.fromDisk))) {
           tieBroken = true;
           continue;
         }
@@ -532,7 +557,7 @@ const firstSync = async (userId: string) => {
   // Il merge scrive solo ciò che cambia in memoria. Se il browser ha svuotato il database con la scheda
   // aperta (anche i segni della sync, da cui questa prima sync), memoria e cloud coincidono e su disco
   // non tornava nulla: dopo un ricaricamento il dispositivo restava vuoto (incidente Opera, 2026-11-16).
-  await rewriteLocalCopy();
+  await rewriteLocalCopy({ preserveForeignWrites: !singleActiveTab() });
   assertStoreReady();
   assertSameSession(userId);
   assertNoLocalReset();

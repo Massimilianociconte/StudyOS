@@ -670,7 +670,8 @@ export interface BackupEnvelope {
   encrypted: boolean;
   data?: StudySnapshot;
   crypto?: VaultRecord;
-  settings: Pick<UserSettings, "themeMode" | "palette" | "density" | "cardShape" | "dateFormat" | "profile">;
+  /** Nelle nuove copie protette le impostazioni sono nel contenuto cifrato. */
+  settings?: Pick<UserSettings, "themeMode" | "palette" | "density" | "cardShape" | "dateFormat" | "profile">;
 }
 
 // ─── Flashcard, quiz, ripasso e analisi degli agenti (design: docs/superpowers/specs/2026-11-16-flashcards-quiz-design.md) ───

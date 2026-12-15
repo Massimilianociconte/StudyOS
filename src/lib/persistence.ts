@@ -12,6 +12,7 @@
 
 import type { StudyGroup, StudySnapshot, UserSettings } from "../types";
 import { COLLECTIONS, ENTITY_TYPES, laterStamp, timestampOf, type CollectionKey, type CollectionsState, type SyncableEntity } from "./collections";
+import { tieBreakStamp, type RemoteRow } from "./syncMerge";
 import { groupLookup, isServerBacked } from "./syncScope";
 import { collectionTable, dataTables, db, type SyncOutboxRow } from "./db";
 import { encryptWithKey, type VaultKey } from "./crypto";
@@ -81,6 +82,23 @@ let pageWriter: string | undefined;
 export const outboxWriter = (): string =>
   (pageWriter ??=
     typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `page-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+/** Il push ha inviato la copia di un'altra scheda. Risolvi il pareggio sulla stessa copia,
+ * senza sovrascrivere una modifica o una cancellazione avvenuta durante l'invio. */
+export const retryStoredTie = (row: SyncOutboxRow, remote: RemoteRow, guard: () => void) => {
+  const table = collectionTable(row.collection);
+  return db.transaction("rw", [db.syncOutbox, table], async () => {
+    guard();
+    const current = await db.syncOutbox.get(row.key);
+    if (!current || current.deleted || current.queuedAt !== row.queuedAt || current.writer !== row.writer) return false;
+    const stored = await table.get(row.entityId);
+    const updatedAt = tieBreakStamp(stored, remote);
+    if (!stored || !updatedAt) return false;
+    guard();
+    await table.put({ ...stored, updatedAt });
+    return true;
+  });
+};
 
 export interface PersistHostState {
   collections: CollectionsState;
@@ -424,7 +442,7 @@ export const whenPersisted = () => chain.then(() => undefined);
  * allineato: senza, dopo un ricaricamento il dispositivo restava vuoto e i pull successivi, che partono
  * dal cursore, non lo riempivano più (incidente Opera, 2026-11-16).
  */
-export const rewriteLocalCopy = () =>
+export const rewriteLocalCopy = ({ preserveForeignWrites = false } = {}) =>
   runExclusive(async () => {
     assertNotHalted();
     if (!host) return;
@@ -446,11 +464,20 @@ export const rewriteLocalCopy = () =>
       });
       return;
     }
-    await db.transaction("rw", [db.settings, ...dataTables], async () => {
+    await db.transaction("rw", [db.settings, db.syncOutbox, ...dataTables], async () => {
+      assertNotHalted();
+      // Senza Web Locks la baseline può precedere una modifica (o eliminazione) di un’altra
+      // scheda. Leggi la coda nella stessa transazione per non rimettere su disco il dato vecchio.
+      const foreign = new Set<string>();
+      if (preserveForeignWrites) {
+        for (const row of await db.syncOutbox.toArray()) {
+          if (row.writer && row.writer !== outboxWriter()) foreign.add(row.key);
+        }
+      }
       assertNotHalted();
       await db.settings.put({ ...settings });
       for (const key of COLLECTIONS) {
-        const items = [...baseline[key].values()];
+        const items = [...baseline[key].values()].filter((item) => !foreign.size || !foreign.has(outboxKey(key, item.id)));
         assertNotHalted();
         if (items.length) await collectionTable(key).bulkPut(items);
       }

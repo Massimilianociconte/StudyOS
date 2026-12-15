@@ -32,15 +32,14 @@ export const createBackupEnvelope = async (
     };
   }
 
-  const cryptoRecord = await encryptString(JSON.stringify({ ...snapshot, exportedAt }), passphrase);
+  const cryptoRecord = await encryptString(JSON.stringify({ ...snapshot, exportedAt, scope, settings: backupSettings }), passphrase);
   return {
     format: "studyos.backup",
     version: 1,
     scope,
     exportedAt,
     encrypted: true,
-    crypto: cryptoRecord,
-    settings: backupSettings
+    crypto: cryptoRecord
   };
 };
 
@@ -51,7 +50,7 @@ export const readBackupEnvelope = async (file: File) => {
   } catch {
     throw new Error("Il file non è un JSON valido.");
   }
-  if (parsed?.format !== "studyos.backup" || parsed.version !== 1) {
+  if (parsed?.format !== "studyos.backup" || parsed.version !== 1 || typeof parsed.encrypted !== "boolean") {
     throw new Error("Backup StudyOS non valido.");
   }
   if (parsed.encrypted && !parsed.crypto) throw new Error("Backup cifrato incompleto.");
@@ -71,8 +70,42 @@ export const snapshotFromBackup = async (backup: BackupEnvelope, passphrase?: st
       throw new Error("Passphrase del backup non valida.");
     }
   }
-  const collections = normalizeCollections(raw as Partial<StudySnapshot>);
-  return { version: 1, exportedAt: backup.exportedAt, ...collections };
+  // La normalizzazione tollerante eliminerebbe in silenzio righe danneggiate
+  // prima di una possibile sostituzione di tutti i dati.
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Backup non valido.");
+  const source = raw as Record<string, unknown>;
+  const { scope } = backup;
+  if ((source.version !== undefined && source.version !== 1) ||
+      (source.scope !== undefined && source.scope !== scope) ||
+      (scope !== undefined && !["full", "tasks", "calendar", "subjects", "items"].includes(scope))) {
+    throw new Error("Backup con versione o ambito non valido.");
+  }
+  const target = scope === "calendar" ? "events" : scope === "tasks" || scope === "subjects" ? scope : undefined;
+  const present = COLLECTIONS.filter((key) => key in source);
+  // Le copie storiche possono precedere le nuove collezioni.
+  if (!present.length || (target && !present.includes(target))) {
+    throw new Error("Backup incompleto.");
+  }
+  for (const key of present) {
+    const rows = source[key];
+    if (!Array.isArray(rows) || (target && key !== target && rows.length)) {
+      throw new Error(`Backup non valido: ${key}.`);
+    }
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (typeof row?.id !== "string" || !row.id.trim() || ids.has(row.id)) {
+        throw new Error(`Backup con identificativo mancante o duplicato: ${key}.`);
+      }
+      ids.add(row.id);
+    }
+  }
+  const collections = normalizeCollections(source);
+  const snapshot = { version: 1 as const, exportedAt: backup.exportedAt, ...collections };
+  if (inferBackupScope(backup, snapshot) === "full" &&
+      !["subjects", "tasks", "events", "exams", "sessions"].every((key) => key in source)) {
+    throw new Error("Backup incompleto.");
+  }
+  return snapshot;
 };
 
 /**

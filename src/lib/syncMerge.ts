@@ -25,6 +25,8 @@ export interface RemoteRow {
 export interface PendingOutbox {
   deleted: boolean;
   deletedAt?: string;
+  /** Copia su disco accodata da un’altra scheda, potenzialmente più recente della memoria. */
+  stored?: unknown;
 }
 
 export interface PlannedChange {
@@ -95,6 +97,10 @@ export const tieBreakStamp = (local: Pick<SyncableEntity, "updatedAt"> | undefin
   if (!stamp || stamp !== remoteStamp(remote)) return null;
   return new Date(stamp + 1).toISOString();
 };
+
+/** Anche un’eliminazione a pari timbro è rifiutata dal server se la versione remota è viva. */
+export const deletionTieStamp = (row: PendingOutbox, remote: RemoteRow): string | null =>
+  row.deleted && row.deletedAt ? tieBreakStamp({ updatedAt: row.deletedAt }, remote) : null;
 
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
@@ -208,6 +214,17 @@ export const planMerge = (
         plan.changes.push({ collection, id: row.entity_id, entity: row.payload as SyncableEntity, stamp, ...flag });
       }
       if (localPending) plan.dropOutbox.push(key);
+      continue;
+    }
+
+    // Senza Web Locks il pull precede il push e può trovare in memoria una copia vecchia
+    // o assente. Non sovrascrivere la modifica più recente già salvata da un’altra scheda.
+    const stored = localPending?.stored;
+    const queuedStamp = localPending?.deleted
+      ? timestampOf(localPending.deletedAt)
+      : isEntity(stored, row.entity_id) ? timestampOf(stored.updatedAt) : 0;
+    if (queuedStamp && (queuedStamp > stamp || (queuedStamp === stamp && !row.deleted))) {
+      plan.skipped += 1;
       continue;
     }
 
