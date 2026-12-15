@@ -1,5 +1,6 @@
 // Logica del modulo evento (creazione e modifica), senza React: bozza ↔ campi dell'evento, modifiche
 // da salvare, orari e "tutto il giorno", errori, promemoria, scelta "solo questo / successivi / tutti".
+import { parseLocalDateTime } from "./dates";
 import type { CalendarEvent, EventCategory, EventReminder, RepeatRule, Weekday } from "../types";
 import { EVENT_TYPE_COLORS, eventTypeKey, LEGACY_AUTO_COLOR, resolveEventColor, sanitizeTypeColorOverrides, typeDefaultColor, type EventTypeKey, type TypeColorOverrides } from "./eventColors";
 import { DATE_PICKER_TEXT, MONTH_NAME, WEEKDAY_NAME, WEEKDAY_SHORT } from "./labels";
@@ -252,14 +253,15 @@ export const editorChanges = (before: Partial<CalendarEvent>, after: Partial<Cal
 export const validateDraft = (draft: EventDraft, { subjectRequired = false }: { subjectRequired?: boolean } = {}) => {
   if (!draft.title.trim()) return EVENT_EDITOR_TEXT.titleMissing;
   const first = dateOf(draft.start);
-  if (!isCivilDate(first) || (!draft.allDay && Number.isNaN(localMs(draft.start)))) return EVENT_EDITOR_TEXT.dateMissing;
+  if (!isCivilDate(first) || (!draft.allDay && !parseLocalDateTime(draft.start))) return EVENT_EDITOR_TEXT.dateMissing;
   if (draft.allDay) {
     const last = dateOf(draft.end);
     if (!isCivilDate(last)) return EVENT_EDITOR_TEXT.dateMissing;
     if (last < first) return EVENT_EDITOR_TEXT.lastDayBeforeFirst;
   } else {
-    const end = localMs(draft.end);
-    if (Number.isNaN(end) || end <= localMs(draft.start)) return EVENT_EDITOR_TEXT.endBeforeStart;
+    const end = parseLocalDateTime(draft.end);
+    if (!end) return EVENT_EDITOR_TEXT.dateMissing;
+    if (end.getTime() <= localMs(draft.start)) return EVENT_EDITOR_TEXT.endBeforeStart;
   }
   if (draft.repeat) {
     const checked = validateRepeat(draft.repeat);

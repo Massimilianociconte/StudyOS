@@ -1196,8 +1196,10 @@ export const replaceDatePart = (original: unknown, nextDate: string): string | u
   const previous = storedInstant(original);
   if (!previous) return nextDate;
   const [year, month, day] = nextDate.split("-").map(Number);
+  const time = toDatetimeLocal(previous).slice(11);
   previous.setFullYear(year, month - 1, day);
-  return previous.toISOString();
+  // Cambiare il solo giorno non deve spostare l'ora nel salto all'ora legale.
+  return toDatetimeLocal(previous) === `${nextDate}T${time}` ? previous.toISOString() : undefined;
 };
 
 /** Fine di una sessione spostata: stessa durata. Senza una fine valida resta quella salvata. */

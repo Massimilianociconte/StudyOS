@@ -129,8 +129,9 @@ export function BarbExamCalendar({ header }: { header: (actions: ReactNode) => R
   return <>
     {header(<Button icon="CalendarPlus" variant="primary" onClick={() => setImportOpen(true)}>{OFFICIAL_EXAMS_ADD_LABEL}</Button>)}
     <div className="min-w-0 space-y-4">
-    {/* Copertura, fonti e "se non ci sono date…" stanno nel "?" del titolo: in vista resta il calendario. */}
-    <div className="flex flex-wrap items-center gap-2 px-1"><h3 className="text-lg font-black">{EXAMS_TEXT.officialTitle}</h3><HelpTip title={officialHelp.title} text={officialHelp.text} example={officialHelp.example} /></div>
+    <div className="flex flex-wrap items-center gap-2 px-1"><h3 className="text-lg font-black">{EXAMS_TEXT.officialTitle}</h3><HelpTip title={officialHelp.title} text={officialHelp.text} example={officialHelp.example} />
+      {BARB_EXAM_DATA.checkedAt && <span className="text-xs text-[var(--muted)]">Fonti controllate il {checked}</span>}
+    </div>
     <Panel>
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between"><Field label={EXAMS_TEXT.courseFilter} className="lg:max-w-md lg:flex-1"><select value={filter} onChange={(event) => setFilter(event.target.value)} className={inputClass}><option value="all">{EXAMS_TEXT.allCourses}</option>{BARB_EXAM_COURSES.map((course) => <option key={course.id} value={course.id}>{course.name}{!currentIds.has(course.id) ? ` (${EXAMS_TEXT.legacy})` : ""}</option>)}</select></Field><Segmented value={mode} options={modes} onChange={setMode} label="Vista del calendario degli appelli" /></div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 className="safe-text min-w-0 text-lg font-black">{periodLabel}</h4><div className="flex items-center gap-1"><Button variant="soft" onClick={() => setCursorKey(today)}>Oggi</Button><IconButton icon="ChevronLeft" label="Periodo precedente" onClick={() => navigate(-1)} /><IconButton icon="ChevronRight" label="Periodo successivo" onClick={() => navigate(1)} /></div></div>

@@ -1,3 +1,4 @@
+import { parseLocalDateTime } from "../lib/dates";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Task } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
@@ -120,7 +121,7 @@ export function TaskEditorModal({
     const actualMinutes = draft.actualMinutes.trim() ? Number(draft.actualMinutes.trim().replace(",", ".")) : undefined;
     const difficulty = Number(draft.difficulty);
     const importance = Number(draft.importance);
-    const dueDate = draft.dueDate ? new Date(draft.dueDate) : undefined;
+    const dueDate = draft.dueDate ? parseLocalDateTime(draft.dueDate) : undefined;
 
     if (!Number.isFinite(estimatedMinutes) || estimatedMinutes < 0) {
       showMore();
@@ -132,7 +133,7 @@ export function TaskEditorModal({
       setError("Tempo impiegato non valido: in «Altre opzioni» scrivi i minuti come numero, es. 50.");
       return;
     }
-    if (dueDate && Number.isNaN(dueDate.getTime())) {
+    if (dueDate === null) {
       setError("La scadenza non è valida: scegli di nuovo giorno e ora.");
       return;
     }

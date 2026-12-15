@@ -101,7 +101,8 @@ test("NEW-1: nel registro, gruppi, risorse e attività vanno oscurati", () => {
   assert.deepEqual(leaksIn(group), []);
 });
 
-test("NEW-2: il controllo di coerenza non mostra la chiave del corso grezza; stabile tra le chiamate", async () => {
+test("NEW-2: il controllo di coerenza non mostra la chiave del corso grezza; stabile tra le chiamate", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-12T10:00:00Z") });
   const name = `Chimica ${TYPED}`;
   const key = courseKeyOf(null, name);
   seed([

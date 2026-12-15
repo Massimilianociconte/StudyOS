@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { localDayKey } from "../lib/dates";
 import type { PaletteName, StudySnapshot, ThemeMode, UserSettings } from "../types";
 import {
   backupSummary,
@@ -303,7 +304,7 @@ export function SettingsView() {
       });
       const save = async (attachments: StudySnapshot["attachments"]) => {
         const envelope = await createBackupEnvelope(scopedFor(attachments), settings, exportEncrypted ? backupPassphrase : undefined, scope);
-        downloadJson(`studyos-${scope}-${new Date().toISOString().slice(0, 10)}${exportEncrypted ? "-encrypted" : ""}.json`, envelope);
+        downloadJson(`studyos-${scope}-${localDayKey(new Date())}${exportEncrypted ? "-encrypted" : ""}.json`, envelope);
       };
       const withFiles = snapshot.attachments !== plainAttachments;
       try {

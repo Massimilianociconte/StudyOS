@@ -1,6 +1,7 @@
 // Sessioni di studio: cosa si è studiato (argomento della materia o testo libero) e i controlli dei
 // moduli che creano, riepilogano o modificano una sessione. Funzioni pure, testate con node --test
 // (tests/timerCountdown.test.mjs, tests/studySessions.test.mjs).
+import { parseLocalDateTime, toDatetimeLocal } from "./dates";
 import type { StudySession, StudyTopic } from "../types";
 import { SESSION_SOURCE_LABEL, SESSION_TEMPLATE_LABEL } from "./labels";
 
@@ -216,7 +217,8 @@ const editTimes = (session: SavedTimes, start: number | undefined, minutes: numb
   const originalStart = Number.isFinite(parsedStart) ? parsedStart : (start ?? Date.now());
   // Il modulo ha ore e minuti, non i secondi: un inizio nello stesso minuto è l'inizio di prima
   // (cambiando solo le note, inizio e fine restano quelli salvati).
-  const sameMinute = start !== undefined && Math.floor(start / MINUTE) === Math.floor(originalStart / MINUTE);
+  // Al ritorno all'ora solare lo stesso minuto del modulo può avere due istanti.
+  const sameMinute = start !== undefined && toDatetimeLocal(new Date(start)) === toDatetimeLocal(new Date(originalStart));
   return editedSessionTimes(
     { start: originalStart, end: Number.isFinite(parsedEnd) ? parsedEnd : undefined, minutes: session.actualMinutes },
     { start: sameMinute ? undefined : start, minutes }
@@ -231,7 +233,7 @@ const draftStartOf = (draft: SessionDraft): number | undefined => {
   if (draft.date === undefined && draft.time === undefined) return undefined;
   const day = draft.date ?? "";
   const time = draft.time ?? "";
-  return DAY.test(day) && TIME.test(time) ? new Date(`${day}T${time}`).getTime() : Number.NaN;
+  return DAY.test(day) && TIME.test(time) ? (parseLocalDateTime(`${day}T${time}`)?.getTime() ?? Number.NaN) : Number.NaN;
 };
 
 /** Fine (epoch ms) che il modulo salverebbe ("Fine alle …"), o undefined se inizio o minuti mancano o non valgono. */
@@ -331,7 +333,7 @@ export const draftFromSession = (
 
 /** Sessioni «In programma» (pianificate, es. da un agente): dalla più vicina. */
 export const plannedSessions = <T extends Pick<StudySession, "status" | "start">>(sessions: readonly T[]): T[] =>
-  sessions.filter((session) => session.status === "planned").sort((a, b) => a.start.localeCompare(b.start));
+  sessions.filter((session) => session.status === "planned").sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
 
 /** Minuti di una sessione in programma quando si segna «Fatta»: quelli previsti, poi quelli scritti, poi un'ora. */
 const plannedMinutesOf = (session: Pick<StudySession, "plannedMinutes" | "actualMinutes">) => {

@@ -1,3 +1,4 @@
+import { parseLocalDateTime } from "../../lib/dates";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, DIMMED_DISABLED_FIELDS, Drawer, Field, Panel, inputClass } from "../ui";
 import { CreateTypeSwitch } from "./CreateTypeSwitch";
@@ -218,7 +219,7 @@ export function EventEditor({
 
   const submit = async () => {
     if (busy || readOnly) return;
-    const message = kind === "task" ? (draft.title.trim() ? (Number.isNaN(new Date(draft.start).getTime()) ? EVENT_EDITOR_TEXT.dateMissing : "") : EVENT_EDITOR_TEXT.titleMissing) : validateDraft(draft, { subjectRequired });
+    const message = kind === "task" ? (draft.title.trim() ? (!parseLocalDateTime(draft.start) ? EVENT_EDITOR_TEXT.dateMissing : "") : EVENT_EDITOR_TEXT.titleMissing) : validateDraft(draft, { subjectRequired });
     if (message) {
       setError(message);
       return;

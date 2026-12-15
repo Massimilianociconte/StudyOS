@@ -173,7 +173,22 @@ export const learningStats = (input: StatsInput) => {
   const activeDays = new Set<string>();
   const cardHistory = new Map<string, AnswerCounts>();
   let timeMs = 0;
-  let sessions = 0;
+  // Dopo 400 risposte la stessa sessione continua su un'altra riga. Anche con
+  // righe fuori ordine o risposte filtrate, conta una sola volta la catena.
+  const parents = new Map<string, string>();
+  for (const run of input.runs) if (run.kind === "flashcards" && run.continuesId) parents.set(run.id, run.continuesId);
+  const sessions = new Set<string>();
+  const sessionRoot = (id: string) => {
+    if (!parents.has(id)) return id;
+    const path = new Set<string>();
+    while (parents.has(id) && !path.has(id)) {
+      path.add(id);
+      id = parents.get(id)!;
+    }
+    parents.delete(id);
+    for (const child of path) if (child !== id) parents.set(child, id);
+    return id;
+  };
   for (const run of input.runs) {
     if (run.kind !== "flashcards") continue;
     let counted = false;
@@ -203,7 +218,7 @@ export const learningStats = (input: StatsInput) => {
         }
       }
     }
-    if (counted) sessions++;
+    if (counted) sessions.add(sessionRoot(run.id));
   }
 
   const accNow = trendNow.correct + trendNow.wrong + trendNow.doubt >= TREND_MIN ? accuracyOf(trendNow) : null;
@@ -226,29 +241,32 @@ export const learningStats = (input: StatsInput) => {
   let lastAt = "";
   for (const run of input.runs) {
     if (run.kind !== "quiz" || !run.endedAt) continue;
-    const started = Date.parse(run.startedAt);
-    if (!Number.isFinite(started) || started < from) continue;
+    const ended = Date.parse(run.endedAt);
+    if (!Number.isFinite(ended)) continue;
+    // Come per le flashcard, la serie usa tutto lo storico delle risposte.
+    // Tentativi ed errori usano invece la data di chiusura, anche dopo una pausa.
     for (const event of run.events) {
       const quizId = questionQuiz.get(event.i);
       if (!quizId || !quizInScope(quizById.get(quizId))) continue;
       const at = Date.parse(event.at);
       if (Number.isFinite(at) && event.r !== "skip") activeDays.add(dayKey(at));
+      if (ended < from) continue;
       const item = missed.get(event.i) ?? { quizId, wrong: 0, total: 0 };
       item.total++;
       if (event.r === "wrong" || event.r === "skip") item.wrong++;
       missed.set(event.i, item);
     }
-    if (run.quizId && quizInScope(quizById.get(run.quizId)) && typeof run.score === "number") {
+    if (ended >= from && run.quizId && quizInScope(quizById.get(run.quizId)) && typeof run.score === "number") {
       const entry = perQuiz.get(run.quizId) ?? { attempts: 0, scores: [], lastScore: null, lastAt: "" };
       entry.attempts++;
       entry.scores.push(run.score);
-      if (run.endedAt > entry.lastAt) {
+      if (!entry.lastAt || ended > Date.parse(entry.lastAt)) {
         entry.lastAt = run.endedAt;
         entry.lastScore = run.score;
       }
       perQuiz.set(run.quizId, entry);
       allScores.push(run.score);
-      if (run.endedAt > lastAt) {
+      if (!lastAt || ended > Date.parse(lastAt)) {
         lastAt = run.endedAt;
         lastScore = run.score;
       }
@@ -278,7 +296,7 @@ export const learningStats = (input: StatsInput) => {
     cards: totals,
     answers: { ...answers, total: answers.correct + answers.wrong + answers.doubt, accuracy: accuracyOf(answers) },
     timeMs,
-    sessions,
+    sessions: sessions.size,
     trend,
     streakDays,
     daily: [...daily.values()],
@@ -300,7 +318,7 @@ export const learningStats = (input: StatsInput) => {
       lastScore,
       perQuiz: [...perQuiz.entries()]
         .map(([quizId, value]) => ({ quizId, title: quizById.get(quizId)?.title ?? "", attempts: value.attempts, avgScore: mean(value.scores), lastScore: value.lastScore, lastAt: value.lastAt }))
-        .sort((a, b) => b.lastAt.localeCompare(a.lastAt)),
+        .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt)),
       missed: [...missed.entries()]
         .map(([questionId, value]) => ({ questionId, ...value, errorRate: value.total ? value.wrong / value.total : 0 }))
         .filter((item) => item.wrong > 0)

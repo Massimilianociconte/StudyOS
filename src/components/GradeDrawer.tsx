@@ -1,3 +1,4 @@
+import { parseLocalDateTime } from "../lib/dates";
 import { useState } from "react";
 import { format, parseISO, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
@@ -124,8 +125,8 @@ export function GradeDrawer({
       if (!exam) return fail(GRADE_TEXT.outcomeAsk);
       let newDate: Date | null = null;
       if (draft.newDate) {
-        newDate = new Date(draft.newDate);
-        if (Number.isNaN(newDate.getTime())) return fail(GRADE_TEXT.newDateInvalid);
+        newDate = parseLocalDateTime(draft.newDate);
+        if (!newDate) return fail(GRADE_TEXT.newDateInvalid);
         if (newDate.getTime() < startOfDay(new Date()).getTime()) return fail(GRADE_TEXT.newDatePast);
       }
       await updateExam(exam.id, failedExamPatch(exam, newDate?.toISOString()));

@@ -1,3 +1,4 @@
+import { parseLocalDateTime } from "../lib/dates";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { format, isBefore, parseISO, startOfDay } from "date-fns";
@@ -357,8 +358,8 @@ function PersonalExamsView({
       once.release();
     };
     if (!draft.subjectId) return fail("Scegli la materia dell'esame.");
-    const date = new Date(draft.date);
-    if (Number.isNaN(date.getTime())) return fail("Data non valida: scegli giorno e ora dell'esame.");
+    const date = parseLocalDateTime(draft.date);
+    if (!date) return fail("Data non valida: scegli giorno e ora dell'esame.");
 
     const grade = draft.grade ? Number(draft.grade) : undefined;
     if (draft.status === "done" && !draft.passFail && grade !== undefined && !isValidGrade(grade)) {

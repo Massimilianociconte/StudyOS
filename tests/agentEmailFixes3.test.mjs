@@ -86,7 +86,8 @@ test("NEW-B: i nomi nelle condivisioni sono testo dei membri, in elenco e nella 
   }
 });
 
-test("R-LOW-1: il controllo di coerenza non conferma un nome grezzo; duplicate_session resta sul nome vero", async () => {
+test("R-LOW-1: il controllo di coerenza non conferma un nome grezzo; duplicate_session resta sul nome vero", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-12T10:00:00Z") });
   const name = "Chimica bea.private@gmail.com";
   const day = "2027-01-12";
   const one = session({ id: "a", courseName: name, courseKey: courseKeyOf(null, name), date: day, createdAt: "2026-11-01T10:00:00Z" });
@@ -114,7 +115,8 @@ test("R-LOW-1: il controllo di coerenza non conferma un nome grezzo; duplicate_s
   assert.deepEqual(leaksIn(same.data), []);
 });
 
-test("INFO-2: due corsi che oscurati coincidono hanno id diversi e stabili, senza testo grezzo", async () => {
+test("INFO-2: due corsi che oscurati coincidono hanno id diversi e stabili, senza testo grezzo", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-12T10:00:00Z") });
   const names = ["Chimica a.one@gmail.com", "Chimica b.two@yahoo.it"];
   const sessions = names.flatMap((name, index) => [1, 2].map((n) => session({ id: `g${index}${n}`, courseName: name, courseKey: courseKeyOf(null, name), date: `2027-0${n}-12` })));
   seed(sessions);

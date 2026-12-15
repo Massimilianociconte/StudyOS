@@ -218,7 +218,9 @@ test("appelli: una completata col voto da registrare può ancora aggiungere l'ap
 
 // Nello store: la regola vale per ogni chiamante (schermate e agenti) e scrive tutto in un salvataggio.
 const store = useStudyStore;
-beforeEach(() => {
+beforeEach((t) => {
+  // Gli appelli della sessione invernale 2026/27 devono ancora svolgersi.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-24T10:00:00Z") });
   store.setState({
     loading: true,
     subjects: [subject("s1"), subject("s2", "active")],

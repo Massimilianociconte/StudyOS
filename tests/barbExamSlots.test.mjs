@@ -50,11 +50,11 @@ test("Appelli ufficiali: prove diverse nello stesso giorno e ora restano appelli
   assert.equal(groupExamSlots([online, again], new Set(), barbExamSourceUid).length, 1);
   // Import: due prove, due eventi; riaprendo, ognuna è «Già nel calendario» solo per sé.
   const all = [online, aula];
-  const first = prepareBarbExamImport(all, [course], [subject], [], all);
+  const first = prepareBarbExamImport(all, [course], [subject], [], all, "2026-11-12");
   assert.equal(first.events.length, 2);
   const afterOnline = groupExamSlots(all, new Set([barbExamSourceUid(online)]), barbExamSourceUid);
   assert.deepEqual(afterOnline.map((slot) => [slot.session.id, slot.imported]), [["aula", false], ["online", true]]);
-  const reopened = prepareBarbExamImport(all, [course], [subject], [{ sourceUid: barbExamSourceUid(online) }], all);
+  const reopened = prepareBarbExamImport(all, [course], [subject], [{ sourceUid: barbExamSourceUid(online) }], all, "2026-11-12");
   assert.equal(reopened.events.length, 1);
   assert.equal(reopened.events[0].sourceUid, barbExamSourceUid(aula));
   // Righe gemelle (stesso insegnamento, giorno, tipo e ora): ognuna dice prova, aula e chiusura.
@@ -76,11 +76,11 @@ test("Iscrizioni dello stesso appello: si distingue solo ciò che cambia", () =>
 
 test("Import: «Seleziona tutti» con due iscrizioni dello stesso appello aggiunge un evento solo", () => {
   const all = [a, b, c];
-  const first = prepareBarbExamImport([a, b, c], [course], [subject], [], all);
+  const first = prepareBarbExamImport([a, b, c], [course], [subject], [], all, "2026-11-12");
   assert.equal(first.events.length, 2);
   assert.equal(first.skipped, 1);
   // Un appello già importato con l'altra iscrizione non si aggiunge di nuovo.
-  const again = prepareBarbExamImport([b], [course], [subject], [{ sourceUid: barbExamSourceUid(a) }], all);
+  const again = prepareBarbExamImport([b], [course], [subject], [{ sourceUid: barbExamSourceUid(a) }], all, "2026-11-12");
   assert.equal(again.events.length, 0);
   assert.equal(again.skipped, 1);
 });

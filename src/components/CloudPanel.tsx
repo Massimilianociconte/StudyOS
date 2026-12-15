@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { localDayKey } from "../lib/dates";
 import { Button, Field, Panel, PasswordInput, Pill, inputClass } from "./ui";
 import { whenPersisted } from "../lib/persistence";
 import { signOutThisDevice } from "../lib/deviceSignOut";
@@ -104,7 +105,7 @@ function StuckItems({ count, onInfo }: { count: number; onInfo: (info: { kind: "
       const state = useStudyStore.getState();
       const snapshot = stuckSnapshot(list, pickCollections(state));
       const envelope = await createBackupEnvelope(snapshot, state.settings, protect ? passphrase : undefined, "items");
-      const day = new Date().toISOString().slice(0, 10);
+      const day = localDayKey(new Date());
       downloadJson(`studyos-non-sincronizzati-${day}${protect ? "-encrypted" : ""}.json`, envelope);
       setPassphrase("");
       onInfo({ kind: "ok", text: ACCOUNT_TEXT.stuckDownloaded });

@@ -223,7 +223,7 @@ export const nextDueDay = (cardIds: Iterable<string>, states: ReadonlyMap<string
   if (!dues.length) return null;
   const first = new Date(Math.min(...dues));
   const start = new Date(first.getFullYear(), first.getMonth(), first.getDate()).getTime();
-  const end = start + 86_400_000;
+  const end = new Date(first.getFullYear(), first.getMonth(), first.getDate() + 1).getTime();
   return { day: first, count: dues.filter((due) => due >= start && due < end).length };
 };
 
