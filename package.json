@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "npm run icons && tsc -b && vite build",
+    "build": "npm run icons && tsc -b && vite build && node scripts/verify-precache.mjs",
     "preview": "vite preview --host 0.0.0.0",
-    "lint": "tsc -b --noEmit",
+    "lint": "tsc -b --noEmit && tsc -p tsconfig.tools.json",
     "icons": "node scripts/generate-icons.mjs",
     "test": "node --import ./scripts/lib/register-ts.mjs --test tests/*.test.mjs",
     "e2e": "playwright test -c tests/e2e/playwright.config.ts",
@@ -41,16 +41,18 @@
     "zustand": "latest"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261210.1",
     "@playwright/test": "1.64.1",
+    "@types/node": "25.6.0",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "@vitejs/plugin-react": "latest",
     "autoprefixer": "latest",
-    "postcss": "latest",
-    "sharp": "^0.34.5",
+    "postcss": "8.5.35",
+    "sharp": "0.35.6",
     "tailwindcss": "^3.4.17",
     "typescript": "latest",
-    "vite": "latest"
+    "vite": "8.4.3"
   },
   "engines": {
     "node": ">=22.18"
