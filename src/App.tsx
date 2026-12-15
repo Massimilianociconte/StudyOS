@@ -99,6 +99,31 @@ export default function App() {
     return startPushSessionGuard(subscribeCloudSync, undefined, { isPrivate: () => pushPrivateOf(useStudyStore.getState().settings) });
   }, [loading]);
 
+  // Sincronizzazione opzionale Google Calendar: si carica solo se attivata su questo dispositivo
+  // (o se c'è un redirect OAuth mobile in attesa di completamento).
+  useEffect(() => {
+    if (loading || locked || error) return;
+    let hasGcal = false;
+    try {
+      hasGcal = Boolean(
+        window.localStorage.getItem("studyos-gcal-v1") ||
+        window.localStorage.getItem("studyos-gcal-pending")
+      );
+    } catch {
+      return;
+    }
+    if (!hasGcal) return;
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void import("./lib/googleCalendarClient").then((mod) => {
+      if (!cancelled) stop = mod.startGoogleCalendarAutoSync();
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [loading, locked, error]);
+
   // Tema scelto qui prima che seguisse l'account: passa all'account una volta, appena finisce una
   // sincronizzazione di questa sessione (preferenze aggiornate, niente copia vecchia sopra quella del cloud).
   useEffect(() => {

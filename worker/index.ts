@@ -3,8 +3,9 @@ import { PUBLISHED_HOST } from "../src/agent/hubEndpoint";
 import { HttpHub, type HubSnapshot } from "../src/agent/httpHub";
 import { createCloudRunner } from "../src/agent/cloudRunner";
 import { handlePush, type PushEnv } from "./push";
+import { handleGcal, type GcalEnv } from "./gcal";
 
-interface Env extends PushEnv {
+interface Env extends PushEnv, GcalEnv {
   HUB: DurableObjectNamespace<StudyHubObject>;
   STUDYOS_PAIR_KEY: string;
   /** URL del progetto Supabase e chiave publishable: solo per il connettore remoto. */
@@ -72,8 +73,11 @@ export class StudyHubObject extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const pathname = new URL(request.url).pathname;
     // POST /push arriva dal database (pg_net): non sveglia il Durable Object dell'hub MCP.
-    if (new URL(request.url).pathname === "/push") return handlePush(request, env);
+    if (pathname === "/push") return handlePush(request, env);
+    // /gcal/* gestisce lo scambio/rinnovo OAuth di Google Calendar senza svegliare il Durable Object.
+    if (pathname.startsWith("/gcal/")) return handleGcal(request, env);
     return env.HUB.getByName("owner").fetch(request);
   }
 };

@@ -83,6 +83,7 @@ import {
   SCOPE_TEXT,
   TYPE_COLORS_TEXT
 } from "../lib/labels/calendar";
+import { GCAL_TEXT } from "../lib/labels/googleCalendar";
 import { SHARE_TEXT } from "../lib/labels/sharing";
 import { isNullableString, oneOf, useUiState, writeUiState } from "../lib/uiState";
 import { goToView, useLinkedUiState } from "../hooks/useLinkedUiState";
@@ -133,6 +134,10 @@ const loadShareDrawer = () => import("../components/ShareDrawer");
 const ShareDrawer = lazy(() => loadShareDrawer().then((module) => ({ default: module.ShareDrawer })));
 // Riquadro degli appelli del gruppo: caricato solo quando se ne apre uno.
 const GroupExamDrawer = lazy(() => import("../components/groupExams/GroupExamDrawer"));
+// Pannello opzionale Google Calendar: caricato solo quando l'utente lo apre dal menu.
+const GoogleCalendarDrawer = lazy(() =>
+  import("../components/GoogleCalendarDrawer").then((module) => ({ default: module.GoogleCalendarDrawer }))
+);
 
 type StoredCalendarMode = (typeof STORED_CALENDAR_MODES)[number];
 
@@ -272,6 +277,7 @@ export function CalendarView() {
   const [preview, setPreview] = useState<CalendarPreviewState | null>(null);
   const [sharePhase, setSharePhase] = useState<"idle" | "loading" | "open">("idle");
   const transfer = useRef<CalendarTransferHandle>(null);
+  const [gcalOpen, setGcalOpen] = useState(false);
   // Richiesta dalla Home («Importa da Google o Apple»): letta una volta sola, solo quando la guida è
   // montata (prima la vista può mostrare il caricamento). Il ref regge il doppio effetto di StrictMode.
   const transferJumped = useRef(false);
@@ -782,6 +788,7 @@ export function CalendarView() {
                 ? [{ label: dayFocus ? CALENDAR_TEXT.dayFocusOff : CALENDAR_TEXT.dayFocus, icon: "Clock", onClick: () => setDayFocus((value) => !value) } satisfies PageAction]
                 : []),
               transferMenuItem(() => transfer.current?.open()),
+              { label: GCAL_TEXT.menuItem, icon: "RefreshCw", onClick: () => setGcalOpen(true) } satisfies PageAction,
               ...(cloudConfigured ? [{ label: CALENDAR_TEXT.share, icon: "Share2", onClick: openShare } satisfies PageAction] : []),
               // Una voce sola per gli appelli ufficiali: apre subito la scelta delle date da aggiungere
               // (due tocchi); l'elenco completo resta in Esami → «Date ufficiali».
@@ -803,6 +810,11 @@ export function CalendarView() {
         }
       />
       <CalendarTransfer ref={transfer} />
+      {gcalOpen ? (
+        <Suspense fallback={null}>
+          <GoogleCalendarDrawer open={gcalOpen} onClose={() => setGcalOpen(false)} />
+        </Suspense>
+      ) : null}
       {groupExamTarget ? (
         <Suspense fallback={null}>
           <GroupExamDrawer

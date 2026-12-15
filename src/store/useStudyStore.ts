@@ -212,6 +212,8 @@ interface StudyState {
    * dice cose nuove; date escluse e occorrenze modificate diventano righe della serie. Un salvataggio.
    */
   importEvents: (items: import("../lib/ics").IcsImportItem[]) => Promise<{ added: number; updated: number }>;
+  /** Applica un piano di sincronizzazione Google Calendar (nuovi/aggiornati/eliminati) in un solo salvataggio. */
+  applyGoogleCalendarSync: (plan: { puts: CalendarEvent[]; deletes: string[] }) => Promise<void>;
   /** Importazione selettiva degli appelli pubblici: stesso UID = nessun nuovo evento. */
   importBarbExamSessions: (sessions: BarbExamSession[]) => Promise<{ added: number; skipped: number }>;
   deleteEvent: (id: string) => Promise<void>;
@@ -1331,6 +1333,21 @@ export const useStudyStore = create<StudyState>((set, get) => {
       });
       await commit();
       return { added: plan.added, updated: plan.updated };
+    },
+
+    applyGoogleCalendarSync: async (plan) => {
+      if (!plan.puts.length && !plan.deletes.length) return;
+      const now = nowIso();
+      set((state) => {
+        const result = applyEditPlan(state.events, { puts: plan.puts, deletes: plan.deletes });
+        return {
+          events: result.events,
+          attachments: unlinkEvents(state.attachments, result.removed, now),
+          notes: unlinkEvents(state.notes, result.removed, now),
+          reminders: unlinkEvents(state.reminders, result.removed, now)
+        };
+      });
+      await commit();
     },
 
     updateEvent: async (id, patch) => {

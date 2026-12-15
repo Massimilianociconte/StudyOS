@@ -1,0 +1,668 @@
+// Client browser per OAuth 2.0 (PKCE) + sincronizzazione incrementale Google Calendar API v3.
+// Caricato in differita (lazy): non entra mai nel bundle iniziale.
+import type { EventCategory } from "../types";
+import { useStudyStore } from "../store/useStudyStore";
+import { createId } from "./id";
+import {
+  isGcalEvent,
+  planGoogleSync,
+  type GoogleCalendarInfo,
+  type GoogleEventItem
+} from "./googleCalendar";
+
+export const GCAL_STORAGE_KEY = "studyos-gcal-v1";
+export const GCAL_PENDING_OAUTH_KEY = "studyos-gcal-pending";
+const GCAL_PKCE_KEY = "studyos-gcal-pkce";
+const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+const GCAL_API_BASE = "https://www.googleapis.com/calendar/v3";
+const TOKEN_REFRESH_MARGIN_MS = 2 * 60_000;
+const AUTO_SYNC_MIN_GAP_MS = 15_000;
+const AUTO_SYNC_INTERVAL_MS = 3 * 60_000;
+const INITIAL_HISTORY_DAYS = 90;
+
+export interface GoogleCalendarState {
+  enabled: boolean;
+  autoSync: boolean;
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  calendars: GoogleCalendarInfo[];
+  selectedCalendarIds: string[];
+  syncTokens: Record<string, string>;
+  defaultCategory: EventCategory;
+  lastSyncAt?: string;
+  lastError?: string;
+  needsReconnect?: boolean;
+}
+
+export interface GoogleSyncResult {
+  added: number;
+  updated: number;
+  deleted: number;
+  syncedAt: string;
+}
+
+type Listener = () => void;
+const listeners = new Set<Listener>();
+let syncing = false;
+let syncPromise: Promise<GoogleSyncResult> | null = null;
+let lastAutoSyncAttempt = 0;
+
+const notify = () => {
+  for (const listener of listeners) listener();
+};
+
+export const subscribeGoogleCalendar = (listener: Listener) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+export const isGoogleCalendarSyncing = () => syncing;
+
+export const googleClientId = (): string =>
+  (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? "").trim();
+
+export const googleProxyOrigin = (): string => {
+  const configured = (import.meta.env.VITE_AGENT_HUB_ORIGIN ?? "").trim().replace(/\/+$/, "");
+  return configured;
+};
+
+export const isGoogleCalendarConfigured = (): boolean =>
+  Boolean(googleClientId() && googleProxyOrigin());
+
+export const readGoogleCalendarState = (): GoogleCalendarState | null => {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(GCAL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GoogleCalendarState>;
+    if (!parsed || typeof parsed !== "object" || !parsed.enabled) return null;
+    return {
+      enabled: true,
+      autoSync: parsed.autoSync !== false,
+      accessToken: typeof parsed.accessToken === "string" ? parsed.accessToken : "",
+      refreshToken: typeof parsed.refreshToken === "string" ? parsed.refreshToken : "",
+      expiresAt: typeof parsed.expiresAt === "number" ? parsed.expiresAt : 0,
+      calendars: Array.isArray(parsed.calendars) ? parsed.calendars : [],
+      selectedCalendarIds: Array.isArray(parsed.selectedCalendarIds) ? parsed.selectedCalendarIds : [],
+      syncTokens: parsed.syncTokens && typeof parsed.syncTokens === "object" ? parsed.syncTokens : {},
+      defaultCategory: parsed.defaultCategory ?? "personal",
+      lastSyncAt: typeof parsed.lastSyncAt === "string" ? parsed.lastSyncAt : undefined,
+      lastError: typeof parsed.lastError === "string" ? parsed.lastError : undefined,
+      needsReconnect: Boolean(parsed.needsReconnect)
+    };
+  } catch {
+    return null;
+  }
+};
+
+const writeGoogleCalendarState = (next: GoogleCalendarState | null) => {
+  if (typeof window === "undefined") return;
+  try {
+    if (!next) {
+      window.localStorage.removeItem(GCAL_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(GCAL_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore quota errors
+  }
+  notify();
+};
+
+export const clearGoogleCalendarLocalStorage = () => {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(GCAL_STORAGE_KEY);
+    window.localStorage.removeItem(GCAL_PENDING_OAUTH_KEY);
+    window.localStorage.removeItem(GCAL_PKCE_KEY);
+  } catch {
+    // ignore
+  }
+  notify();
+};
+
+const randomBase64Url = (byteLength: number): string => {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+
+const sha256Base64Url = async (input: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  const bytes = new Uint8Array(digest);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+
+const callbackUri = (): string => {
+  const base = new URL("./", window.location.href);
+  return new URL("gcal-callback.html", base).toString();
+};
+
+interface PendingPkce {
+  state: string;
+  codeVerifier: string;
+  redirectUri: string;
+  at: number;
+}
+
+const savePkce = (pkce: PendingPkce) => {
+  window.localStorage.setItem(GCAL_PKCE_KEY, JSON.stringify(pkce));
+};
+
+const readPkce = (): PendingPkce | null => {
+  try {
+    const raw = window.localStorage.getItem(GCAL_PKCE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingPkce>;
+    if (!parsed.state || !parsed.codeVerifier || !parsed.redirectUri) return null;
+    if (typeof parsed.at === "number" && Date.now() - parsed.at > 15 * 60_000) return null;
+    return parsed as PendingPkce;
+  } catch {
+    return null;
+  }
+};
+
+const clearPkce = () => {
+  try {
+    window.localStorage.removeItem(GCAL_PKCE_KEY);
+  } catch {
+    // ignore
+  }
+};
+
+async function exchangeCode(code: string, pkce: PendingPkce): Promise<GoogleCalendarState> {
+  const proxy = googleProxyOrigin();
+  if (!proxy) throw new Error("Proxy OAuth StudyOS non configurato.");
+  const response = await fetch(`${proxy}/gcal/exchange`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      code,
+      code_verifier: pkce.codeVerifier,
+      redirect_uri: pkce.redirectUri
+    })
+  });
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok || typeof payload.access_token !== "string") {
+    throw new Error(
+      typeof payload.error_description === "string"
+        ? payload.error_description
+        : typeof payload.error === "string"
+          ? `Collegamento Google non riuscito (${payload.error}).`
+          : "Collegamento Google non riuscito."
+    );
+  }
+
+  const prev = readGoogleCalendarState();
+  const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : 3600;
+  const refreshToken = typeof payload.refresh_token === "string" && payload.refresh_token
+    ? payload.refresh_token
+    : prev?.refreshToken ?? "";
+
+  const accessToken = payload.access_token;
+  const calendars = await fetchCalendarList(accessToken);
+  const defaultSelected = prev?.selectedCalendarIds.length
+    ? prev.selectedCalendarIds.filter((id) => calendars.some((c) => c.id === id))
+    : calendars.filter((c) => c.primary).map((c) => c.id);
+  const selectedCalendarIds = defaultSelected.length
+    ? defaultSelected
+    : calendars[0] ? [calendars[0].id] : [];
+
+  const nextState: GoogleCalendarState = {
+    enabled: true,
+    autoSync: prev?.autoSync ?? true,
+    accessToken,
+    refreshToken,
+    expiresAt: Date.now() + expiresIn * 1000,
+    calendars,
+    selectedCalendarIds,
+    syncTokens: prev?.syncTokens ?? {},
+    defaultCategory: prev?.defaultCategory ?? "personal",
+    lastSyncAt: prev?.lastSyncAt,
+    lastError: undefined,
+    needsReconnect: false
+  };
+  writeGoogleCalendarState(nextState);
+  return nextState;
+}
+
+/**
+ * Avvia il collegamento OAuth 2.0 (PKCE) con Google Calendar.
+ * Usa un popup su desktop; se bloccato o su mobile PWA ricade su redirect completo.
+ */
+export async function connectGoogleCalendar(): Promise<GoogleSyncResult | null> {
+  const clientId = googleClientId();
+  const proxy = googleProxyOrigin();
+  if (!clientId || !proxy) {
+    throw new Error("Sincronizzazione Google Calendar non configurata in questa build.");
+  }
+
+  const state = randomBase64Url(24);
+  const codeVerifier = randomBase64Url(48);
+  const codeChallenge = await sha256Base64Url(codeVerifier);
+  const redirectUri = callbackUri();
+  const pkce: PendingPkce = { state, codeVerifier, redirectUri, at: Date.now() };
+  savePkce(pkce);
+
+  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  authUrl.searchParams.set("client_id", clientId);
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("scope", GCAL_SCOPE);
+  authUrl.searchParams.set("access_type", "offline");
+  authUrl.searchParams.set("prompt", "consent select_account");
+  authUrl.searchParams.set("include_granted_scopes", "true");
+  authUrl.searchParams.set("code_challenge", codeChallenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
+  authUrl.searchParams.set("state", state);
+
+  const width = 520;
+  const height = 660;
+  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+  const popup = window.open(
+    authUrl.toString(),
+    "gcal-oauth-popup",
+    `width=${width},height=${height},left=${left},top=${top},popup=yes`
+  );
+
+  if (!popup) {
+    // Popup bloccato (es. Safari mobile / PWA): redirect nella stessa scheda.
+    window.location.assign(authUrl.toString());
+    return null;
+  }
+
+  const code = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      window.clearInterval(pollClosed);
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: string; code?: string; state?: string; error?: string } | null;
+      if (!data || data.type !== "gcal-oauth-callback") return;
+      settled = true;
+      cleanup();
+      if (data.error) {
+        reject(new Error(data.error === "access_denied" ? "Autorizzazione Google annullata." : `Errore Google: ${data.error}`));
+        return;
+      }
+      if (!data.code || data.state !== state) {
+        reject(new Error("Risposta OAuth non valida. Riprova."));
+        return;
+      }
+      resolve(data.code);
+    };
+    const pollClosed = window.setInterval(() => {
+      if (!settled && popup.closed) {
+        settled = true;
+        cleanup();
+        reject(new Error("Finestra di accesso Google chiusa prima del completamento."));
+      }
+    }, 400);
+    window.addEventListener("message", onMessage);
+  });
+
+  clearPkce();
+  await exchangeCode(code, pkce);
+  return syncGoogleCalendarNow();
+}
+
+/** Completa un eventuale redirect OAuth mobile salvato da gcal-callback.js. */
+export async function completePendingGoogleOAuth(): Promise<GoogleSyncResult | null> {
+  if (typeof window === "undefined") return null;
+  const raw = window.localStorage.getItem(GCAL_PENDING_OAUTH_KEY);
+  if (!raw) return null;
+  window.localStorage.removeItem(GCAL_PENDING_OAUTH_KEY);
+  const pkce = readPkce();
+  clearPkce();
+  if (!pkce) return null;
+
+  let payload: { code?: string; state?: string; error?: string } | null = null;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!payload || payload.error || !payload.code || payload.state !== pkce.state) return null;
+  await exchangeCode(payload.code, pkce);
+  return syncGoogleCalendarNow();
+}
+
+async function ensureFreshAccessToken(current: GoogleCalendarState): Promise<GoogleCalendarState> {
+  if (current.accessToken && Date.now() < current.expiresAt - TOKEN_REFRESH_MARGIN_MS) {
+    return current;
+  }
+  if (!current.refreshToken) {
+    const expired: GoogleCalendarState = {
+      ...current,
+      needsReconnect: true,
+      lastError: "Sessione Google scaduta: ricollega l'account."
+    };
+    writeGoogleCalendarState(expired);
+    throw new Error(expired.lastError);
+  }
+
+  const proxy = googleProxyOrigin();
+  if (!proxy) throw new Error("Proxy OAuth StudyOS non configurato.");
+  const response = await fetch(`${proxy}/gcal/refresh`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ refresh_token: current.refreshToken })
+  });
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok || typeof payload.access_token !== "string") {
+    const invalidGrant = response.status === 401 || payload.error === "invalid_grant";
+    const next: GoogleCalendarState = {
+      ...current,
+      needsReconnect: invalidGrant ? true : current.needsReconnect,
+      lastError: invalidGrant
+        ? "Collegamento Google revocato o scaduto: premi Ricollega."
+        : "Impossibile rinnovare l'accesso Google. Riprova tra poco."
+    };
+    writeGoogleCalendarState(next);
+    throw new Error(next.lastError);
+  }
+
+  const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : 3600;
+  const refreshed: GoogleCalendarState = {
+    ...current,
+    accessToken: payload.access_token,
+    refreshToken: typeof payload.refresh_token === "string" && payload.refresh_token
+      ? payload.refresh_token
+      : current.refreshToken,
+    expiresAt: Date.now() + expiresIn * 1000,
+    needsReconnect: false,
+    lastError: undefined
+  };
+  writeGoogleCalendarState(refreshed);
+  return refreshed;
+}
+
+async function fetchCalendarList(accessToken: string): Promise<GoogleCalendarInfo[]> {
+  const response = await fetch(`${GCAL_API_BASE}/users/me/calendarList?minAccessRole=reader&maxResults=100`, {
+    headers: { authorization: `Bearer ${accessToken}` }
+  });
+  if (!response.ok) {
+    throw new Error(`Impossibile leggere i calendari Google (${response.status}).`);
+  }
+  const data = (await response.json()) as { items?: Record<string, unknown>[] };
+  const items = Array.isArray(data.items) ? data.items : [];
+  return items
+    .filter((entry) => typeof entry.id === "string")
+    .map((entry) => ({
+      id: String(entry.id),
+      summary: typeof entry.summaryOverride === "string" && entry.summaryOverride.trim()
+        ? entry.summaryOverride.trim()
+        : typeof entry.summary === "string" && entry.summary.trim()
+          ? entry.summary.trim()
+          : String(entry.id),
+      primary: Boolean(entry.primary),
+      backgroundColor: typeof entry.backgroundColor === "string" ? entry.backgroundColor : undefined,
+      timeZone: typeof entry.timeZone === "string" ? entry.timeZone : undefined,
+      accessRole: typeof entry.accessRole === "string" ? entry.accessRole : undefined
+    }));
+}
+
+async function fetchCalendarEvents(
+  accessToken: string,
+  calendarId: string,
+  syncToken?: string
+): Promise<{ items: GoogleEventItem[]; nextSyncToken?: string; fullSync: boolean }> {
+  const allItems: GoogleEventItem[] = [];
+  let pageToken: string | undefined;
+  let nextSyncToken: string | undefined;
+  const fullSync = !syncToken;
+
+  const timeMin = new Date(Date.now() - INITIAL_HISTORY_DAYS * 86_400_000).toISOString();
+
+  for (let page = 0; page < 20; page += 1) {
+    const url = new URL(`${GCAL_API_BASE}/calendars/${encodeURIComponent(calendarId)}/events`);
+    url.searchParams.set("maxResults", "250");
+    url.searchParams.set("singleEvents", "false");
+    if (syncToken) {
+      url.searchParams.set("syncToken", syncToken);
+      url.searchParams.set("showDeleted", "true");
+    } else {
+      url.searchParams.set("timeMin", timeMin);
+      url.searchParams.set("showDeleted", "false");
+    }
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+
+    const response = await fetch(url.toString(), {
+      headers: { authorization: `Bearer ${accessToken}` }
+    });
+
+    if (response.status === 410 && syncToken) {
+      // Token incrementale scaduto: riparte con una sincronizzazione completa.
+      return fetchCalendarEvents(accessToken, calendarId, undefined);
+    }
+    if (!response.ok) {
+      throw new Error(`Errore lettura eventi Google (${response.status}).`);
+    }
+
+    const data = (await response.json()) as {
+      items?: GoogleEventItem[];
+      nextPageToken?: string;
+      nextSyncToken?: string;
+    };
+    if (Array.isArray(data.items)) {
+      allItems.push(...data.items);
+    }
+    pageToken = data.nextPageToken;
+    if (data.nextSyncToken) nextSyncToken = data.nextSyncToken;
+    if (!pageToken) break;
+  }
+
+  return { items: allItems, nextSyncToken, fullSync };
+}
+
+/** Esegue subito la sincronizzazione incrementale (o completa) dei calendari Google selezionati. */
+export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
+  if (syncPromise) return syncPromise;
+
+  const run = async (): Promise<GoogleSyncResult> => {
+    const initial = readGoogleCalendarState();
+    if (!initial || !initial.enabled) {
+      throw new Error("Google Calendar non è collegato.");
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      throw new Error("Sei offline: la sincronizzazione riprenderà appena torna la rete.");
+    }
+
+    syncing = true;
+    notify();
+
+    try {
+      let state = await ensureFreshAccessToken(initial);
+
+      // Aggiorna l'elenco calendari (nomi, colori, nuovi calendari).
+      try {
+        const calendars = await fetchCalendarList(state.accessToken);
+        if (calendars.length) {
+          state = { ...state, calendars };
+        }
+      } catch {
+        // Non bloccare la sync degli eventi se calendarList fallisce temporaneamente.
+      }
+
+      const nextSyncTokens = { ...state.syncTokens };
+      let totalAdded = 0;
+      let totalUpdated = 0;
+      let totalDeleted = 0;
+      const now = new Date().toISOString();
+
+      for (const calendarId of state.selectedCalendarIds) {
+        const info = state.calendars.find((c) => c.id === calendarId);
+        const fetched = await fetchCalendarEvents(state.accessToken, calendarId, nextSyncTokens[calendarId]);
+        const currentEvents = useStudyStore.getState().events;
+        const plan = planGoogleSync({
+          existingEvents: currentEvents,
+          calendarId,
+          calendarColor: info?.backgroundColor,
+          calendarTimeZone: info?.timeZone,
+          defaultCategory: state.defaultCategory,
+          items: fetched.items,
+          fullSync: fetched.fullSync,
+          now,
+          newId: () => createId("event")
+        });
+
+        if (plan.puts.length || plan.deletes.length) {
+          await useStudyStore.getState().applyGoogleCalendarSync(plan);
+        }
+        totalAdded += plan.added;
+        totalUpdated += plan.updated;
+        totalDeleted += plan.deleted;
+
+        if (fetched.nextSyncToken) {
+          nextSyncTokens[calendarId] = fetched.nextSyncToken;
+        }
+      }
+
+      const syncedAt = new Date().toISOString();
+      writeGoogleCalendarState({
+        ...state,
+        syncTokens: nextSyncTokens,
+        lastSyncAt: syncedAt,
+        lastError: undefined,
+        needsReconnect: false
+      });
+
+      return { added: totalAdded, updated: totalUpdated, deleted: totalDeleted, syncedAt };
+    } catch (error) {
+      const latest = readGoogleCalendarState();
+      if (latest) {
+        writeGoogleCalendarState({
+          ...latest,
+          lastError: error instanceof Error ? error.message : "Errore durante la sincronizzazione."
+        });
+      }
+      throw error;
+    } finally {
+      syncing = false;
+      syncPromise = null;
+      notify();
+    }
+  };
+
+  syncPromise = run();
+  return syncPromise;
+}
+
+export async function updateGoogleCalendarPreferences(patch: {
+  autoSync?: boolean;
+  selectedCalendarIds?: string[];
+  defaultCategory?: EventCategory;
+}): Promise<void> {
+  const current = readGoogleCalendarState();
+  if (!current) return;
+
+  const nextSelected = patch.selectedCalendarIds ?? current.selectedCalendarIds;
+  const removedCalendars = current.selectedCalendarIds.filter((id) => !nextSelected.includes(id));
+
+  // Se l'utente deseleziona un calendario Google, rimuoviamo i suoi eventi importati e il syncToken.
+  if (removedCalendars.length) {
+    const nextTokens = { ...current.syncTokens };
+    for (const calId of removedCalendars) delete nextTokens[calId];
+    const events = useStudyStore.getState().events;
+    const toDelete = events
+      .filter((event) => {
+        if (!event.sourceUid) return false;
+        return removedCalendars.some((calId) => event.sourceUid!.startsWith(`gcal:${encodeURIComponent(calId)}:`));
+      })
+      .map((event) => event.id);
+    if (toDelete.length) {
+      await useStudyStore.getState().applyGoogleCalendarSync({ puts: [], deletes: toDelete });
+    }
+    writeGoogleCalendarState({
+      ...current,
+      ...patch,
+      selectedCalendarIds: nextSelected,
+      syncTokens: nextTokens
+    });
+  } else {
+    writeGoogleCalendarState({
+      ...current,
+      ...patch,
+      selectedCalendarIds: nextSelected
+    });
+  }
+
+  // Se sono stati aggiunti nuovi calendari, sincronizziamo subito.
+  const addedCalendars = nextSelected.filter((id) => !current.selectedCalendarIds.includes(id));
+  if (addedCalendars.length) {
+    await syncGoogleCalendarNow();
+  }
+}
+
+export async function disconnectGoogleCalendar(options: { removeImported?: boolean } = {}): Promise<void> {
+  const current = readGoogleCalendarState();
+  const proxy = googleProxyOrigin();
+  const token = current?.refreshToken || current?.accessToken;
+
+  if (token && proxy) {
+    await fetch(`${proxy}/gcal/revoke`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token })
+    }).catch(() => undefined);
+  }
+
+  if (options.removeImported) {
+    const ids = useStudyStore
+      .getState()
+      .events.filter((event) => isGcalEvent(event))
+      .map((event) => event.id);
+    if (ids.length) {
+      await useStudyStore.getState().applyGoogleCalendarSync({ puts: [], deletes: ids });
+    }
+  }
+
+  clearGoogleCalendarLocalStorage();
+}
+
+/**
+ * Avvia il ciclo di sincronizzazione automatica (all'apertura, al ritorno sulla scheda e ogni 3 min).
+ * Restituisce una funzione di pulizia.
+ */
+export function startGoogleCalendarAutoSync(): () => void {
+  const maybeSync = () => {
+    const state = readGoogleCalendarState();
+    if (!state || !state.enabled || !state.autoSync || state.needsReconnect) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (Date.now() - lastAutoSyncAttempt < AUTO_SYNC_MIN_GAP_MS) return;
+    lastAutoSyncAttempt = Date.now();
+    void syncGoogleCalendarNow().catch(() => undefined);
+  };
+
+  void completePendingGoogleOAuth()
+    .then((done) => {
+      if (!done) maybeSync();
+    })
+    .catch(() => undefined);
+
+  const onVisible = () => {
+    if (document.visibilityState === "visible") maybeSync();
+  };
+  const onOnline = () => maybeSync();
+
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("online", onOnline);
+  const timer = window.setInterval(maybeSync, AUTO_SYNC_INTERVAL_MS);
+
+  return () => {
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("online", onOnline);
+    window.clearInterval(timer);
+  };
+}

@@ -36,7 +36,10 @@ test("ogni chiave è quella usata davvero nel codice (niente nomi che si perdono
     "studyos-agent-audit": "src/lib/agentLocal.ts",
     "studyos-agent-hub": "src/lib/agentLocal.ts",
     "studyos-agent-secret": "src/lib/agentLocal.ts",
-    "studyos-event-reminders-fired": "src/lib/eventReminders.ts"
+    "studyos-event-reminders-fired": "src/lib/eventReminders.ts",
+    "studyos-gcal-v1": "src/lib/googleCalendarClient.ts",
+    "studyos-gcal-pending": "src/lib/googleCalendarClient.ts",
+    "studyos-gcal-pkce": "src/lib/googleCalendarClient.ts"
   };
   for (const key of PROFILE_STORAGE_KEYS) {
     if (key === GETTING_STARTED_HIDDEN_KEY) continue;
@@ -74,7 +77,8 @@ test("le chiavi studyos-* del localStorage sono tutte cancellate o lasciate appo
     "src/lib/shareInvite.ts",
     "src/lib/studyTimer.ts",
     "src/lib/uiState.ts",
-    "src/lib/supabase.ts"
+    "src/lib/supabase.ts",
+    "src/lib/googleCalendarClient.ts"
   ];
   for (const file of files) {
     for (const [, key] of source(file).matchAll(/"(studyos-[a-z-]+)"/g)) {

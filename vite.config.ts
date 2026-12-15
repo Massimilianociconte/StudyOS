@@ -51,7 +51,7 @@ const contentSecurityPolicy = (supabaseUrl: string | undefined, hubOrigin: strin
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    `connect-src 'self' ${supabase} http://127.0.0.1:47321 http://localhost:47321 https://*.trycloudflare.com${hub}`,
+    `connect-src 'self' ${supabase} http://127.0.0.1:47321 http://localhost:47321 https://*.trycloudflare.com https://www.googleapis.com${hub}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "object-src 'none'",
