@@ -39,6 +39,9 @@ test("02 Alice crea un gruppo, Bob entra dal link di invito e tutti e due vedono
   await expect(aliceDetail.getByRole("listitem").filter({ hasText: /bob\s+è entrato nel gruppo/ })).toHaveCount(1, ACROSS);
 
   // Dopo un ricaricamento il gruppo e i membri restano (verità sul server, non nel cloud personale).
+  // La scheda ricorda il dettaglio aperto. Chiudilo prima di verificare la lista dopo il reload.
+  await bobDetail.getByRole("button", { name: "Chiudi", exact: true }).click();
+  await expect(bobDetail).toBeHidden();
   await bob.page.reload();
   await goTo(bob.page, "Gruppi");
   await expect(bob.page.getByRole("button", { name: new RegExp(`${groupName}\\s*2 membri`) })).toBeVisible(ACROSS);

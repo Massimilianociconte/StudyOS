@@ -33,15 +33,16 @@ export function useFocusClockTime(open: boolean) {
 
 const pair = (value: number) => String(value).padStart(2, "0");
 
-// Il viewBox mantiene insieme cifra, taglio e secondi anche su schermi molto piccoli.
+// Il viewBox mantiene insieme cifre, cerniera e secondi anche su schermi molto piccoli.
 function ClockTile({ value, seconds }: { value: string; seconds?: string }) {
   return (
     <span className="focus-clock__tile" aria-hidden="true">
       <svg viewBox="0 0 100 100" fill="currentColor" focusable="false">
-        <text transform="translate(50 82) scale(.71 1)" textAnchor="middle" fontSize="92" fontWeight="700">
+        {/* La cerniera resta dietro ai numeri, anche quando cambia il font. */}
+        <rect x="0" y="49.4" width="100" height="1.2" fill="black" />
+        <text transform="translate(50 81) scale(.71 1)" textAnchor="middle" fontSize="88" fontWeight="700">
           {value}
         </text>
-        <rect x="0" y="49.4" width="100" height="1.2" fill="black" />
         {seconds !== undefined && (
           <text transform="translate(94 94) scale(.76 1)" textAnchor="end" fontSize="9.5" fontWeight="700">
             {seconds}
@@ -63,6 +64,8 @@ interface FocusClockProps {
 
 export function FocusClock({ open, onClose, now, session, autoEnabled, onAutoChange }: FocusClockProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const autoRef = useRef<HTMLInputElement>(null);
   useDialogLayer(open, { panelRef, onEscape: onClose });
   useBackCloses(open, () => {
     onClose();
@@ -84,9 +87,17 @@ export function FocusClock({ open, onClose, now, session, autoEnabled, onAutoCha
       aria-label={FOCUS_CLOCK_TEXT.title}
       tabIndex={-1}
       className="focus-clock"
+      onKeyDown={(event) => {
+        // WebKit su macOS può saltare i controlli non testuali con Tab.
+        if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const next = event.target === closeRef.current ? autoRef : closeRef;
+        next.current?.focus({ preventScroll: true });
+      }}
     >
       <div className="focus-clock__bar">
-        <button type="button" data-autofocus className="focus-clock__close" aria-label={FOCUS_CLOCK_TEXT.close} title={FOCUS_CLOCK_TEXT.close} onClick={onClose}>
+        <button ref={closeRef} type="button" data-autofocus className="focus-clock__close" aria-label={FOCUS_CLOCK_TEXT.close} title={FOCUS_CLOCK_TEXT.close} onClick={onClose}>
           <Icon name="X" className="h-6 w-6" />
         </button>
         {session && (
@@ -105,7 +116,7 @@ export function FocusClock({ open, onClose, now, session, autoEnabled, onAutoCha
         <ClockTile key={"m" + minutes} value={minutes} seconds={seconds} />
       </time>
       <label className="focus-clock__auto">
-        <input type="checkbox" checked={autoEnabled} onChange={(event) => onAutoChange(event.currentTarget.checked)} />
+        <input ref={autoRef} type="checkbox" checked={autoEnabled} onChange={(event) => onAutoChange(event.currentTarget.checked)} />
         {FOCUS_CLOCK_TEXT.auto}
       </label>
     </div>,

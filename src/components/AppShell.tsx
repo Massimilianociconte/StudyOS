@@ -365,7 +365,11 @@ export function AppShell({ children, focusClockAvailable }: PropsWithChildren<{ 
                 aria-haspopup="dialog"
                 aria-expanded={showClock}
                 disabled={clockBlocked}
-                onClick={openClock}
+                onClick={(event) => {
+                  // Safari non assegna il focus al pulsante al clic. Ripristinalo alla chiusura.
+                  event.currentTarget.focus({ preventScroll: true });
+                  openClock();
+                }}
               />
               <NotificationsBell onOpen={() => setNotificationsOpen(true)} />
               <button

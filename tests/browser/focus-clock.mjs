@@ -34,6 +34,28 @@ try {
     await expect(dialog).toBeVisible();
     await expect(close).toBeFocused();
     await expect(dialog.locator("time").first()).toHaveAttribute("datetime", "15:17:06");
+    // La cerniera deve stare dietro alle cifre. Misura ogni coppia nel font del browser.
+    for (const tile of await dialog.locator(".focus-clock__tile svg").all()) {
+      const problem = await tile.evaluate((svg) => {
+        if (svg.querySelector("text ~ rect")) return "linea sopra le cifre";
+        const digits = svg.querySelector("text").cloneNode(true);
+        digits.style.visibility = "hidden";
+        svg.append(digits);
+        const frame = svg.getBoundingClientRect();
+        try {
+          for (let i = 0; i < 100; i++) {
+            digits.textContent = String(i).padStart(2, "0");
+            const box = digits.getBoundingClientRect();
+            if (box.left < frame.left || box.right > frame.right || box.top < frame.top || box.bottom > frame.bottom)
+              return digits.textContent;
+          }
+          return null;
+        } finally {
+          digits.remove();
+        }
+      });
+      assert.equal(problem, null, name);
+    }
     assert.equal(await dialog.locator(".focus-clock__session").count(), 0);
     const bounds = await close.boundingBox();
     assert.ok(bounds && bounds.width >= 44 && bounds.height >= 44);
@@ -45,12 +67,15 @@ try {
       await expect(box).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(close).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(box).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       await expect(trigger).toBeFocused();
       await page.clock.fastForward(300_000);
       await expect(dialog).toHaveCount(0);
-      await trigger.click();
+      await trigger.press("Enter");
+      await expect(close).toBeFocused();
       await box.check();
       await close.click();
       await page.clock.fastForward(299_000);
