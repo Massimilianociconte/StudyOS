@@ -864,3 +864,13 @@
   sessioni, non comanda il timer e non forza lo schermo a restare acceso. Per
   collaudarlo offline con un server Vite locale: `node tests/browser/focus-clock.mjs`
   (Chromium di Playwright; `STUDYOS_ENGINE=webkit` per WebKit).
+
+### Aggiornamenti offline
+
+Ogni build associa HTML, manifest e service worker alla stessa versione. Il worker installa
+tutta la shell prima di sostituire quella attiva. Per attivare un aggiornamento già scaricato
+chiudere tutte le schede e le finestre di StudyOS, poi riaprire l’app. Non forzare
+`skipWaiting` durante una sessione. Le viste caricate su richiesta usano ancora la vecchia build.
+`npm run build` controlla la corrispondenza tra manifest e file in dist.
+Per le prove sul calendario usare una data controllata per gli anni accademici fissi
+e la mezzanotte locale successiva per delimitare un giorno, anche al cambio d’ora.

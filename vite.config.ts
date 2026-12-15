@@ -1,20 +1,28 @@
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Elenco dei file della build per il service worker (precache di tutte le viste lazy,
-// così l'app funziona offline anche nelle sezioni mai aperte prima).
+// Il bundle intermedio può contenere chunk CSS senza un corrispondente JS su disco.
+// Solo dopo la scrittura conosciamo gli asset effettivi della versione offline.
 const precacheManifest = (): Plugin => ({
   name: "studyos-precache-manifest",
   apply: "build",
-  generateBundle(_options, bundle) {
-    const files = Object.keys(bundle)
-      .filter((file) => /\.(js|css|woff2?|svg|png|webp)$/.test(file))
+  async writeBundle({ dir }) {
+    if (!dir) throw new Error("Directory di build mancante");
+    const builtAt = new Date().toISOString();
+    const files = (await readdir(join(dir, "assets"), { recursive: true }))
+      .filter((name) => /\.(js|css|woff2?|ttf|svg|png|jpe?g|webp)$/i.test(name))
+      .map((name) => "assets/" + name.replaceAll("\\", "/"))
       .sort();
-    this.emitFile({
-      type: "asset",
-      fileName: "precache-manifest.json",
-      source: JSON.stringify({ builtAt: new Date().toISOString(), files }, null, 2)
-    });
+    const html = join(dir, "index.html");
+    const worker = join(dir, "sw.js");
+    const source = await readFile(worker, "utf8");
+    await Promise.all([
+      writeFile(join(dir, "precache-manifest.json"), JSON.stringify({ builtAt, files }, null, 2)),
+      writeFile(html, (await readFile(html, "utf8")) + `<!-- studyos-build:${builtAt} -->\n`),
+      writeFile(worker, source.replaceAll("__STUDYOS_BUILD__", builtAt))
+    ]);
   }
 });
 
@@ -66,6 +74,19 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   return {
     base: "./",
+    // Runtime stabile riutilizzabile dalla cache anche quando cambia il codice di StudyOS.
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: "react-runtime", test: /node_modules\/(react|react-dom|scheduler)\// },
+              { name: "dexie", test: /node_modules\/dexie\// }
+            ]
+          }
+        }
+      }
+    },
     plugins: [react(), precacheManifest(), contentSecurityPolicy(
       env.VITE_SUPABASE_URL ?? process.env.VITE_SUPABASE_URL,
       env.VITE_AGENT_HUB_ORIGIN ?? process.env.VITE_AGENT_HUB_ORIGIN

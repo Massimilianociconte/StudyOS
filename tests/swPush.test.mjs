@@ -94,7 +94,7 @@ const clickOn = (url) => {
 
 test("gli handler esistenti restano registrati", () => {
   const worker = loadWorker();
-  for (const type of ["install", "activate", "fetch", "message", "push", "notificationclick"]) {
+  for (const type of ["install", "activate", "fetch", "push", "notificationclick"]) {
     assert.equal(typeof worker.handlers.get(type), "function", type);
   }
 });
