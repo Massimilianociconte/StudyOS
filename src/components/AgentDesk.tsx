@@ -510,8 +510,11 @@ export function AgentSettings() {
                   }}
                 />
               ) : (
-                <div className="mt-1 flex flex-wrap gap-2">
-                  <Button variant="ghost" onClick={() => setConfirmAll(true)}>{AGENT_DESK_TEXT.revokeAllButton}…</Button>
+                <div className="mt-1 grid grid-cols-1 gap-1.5">
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="ghost" onClick={() => setConfirmAll(true)}>{AGENT_DESK_TEXT.revokeAllButton}…</Button>
+                  </div>
+                  {localPage ? <p className={MUTED}>{AGENT_DESK_TEXT.revokeAllLocalCliHint}</p> : null}
                 </div>
               )
             ) : null}

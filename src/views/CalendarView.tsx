@@ -24,6 +24,7 @@ import {
 } from "date-fns";
 import { it } from "date-fns/locale";
 import { selectPreferences, useStudyStore } from "../store/useStudyStore";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { sharedOfTypes, useSharedStore } from "../store/useSharedStore";
 import { originOf, ownerColor, safeCssColor, sharedKey, ShareUserError, type SharedEntity } from "../lib/sharing";
 import { createId } from "../lib/id";
@@ -1422,7 +1423,14 @@ export function CalendarView() {
           onSave={updateTask}
           onDelete={async (task) => {
             const label = task.title.length > 80 ? `${task.title.slice(0, 77)}…` : task.title;
-            if (!window.confirm(`Eliminare l'attività "${label}"? Sparirà anche dalla sezione Attività e non si può annullare.`)) return;
+            const ok = await confirmDialog({
+              title: "Eliminare l'attività?",
+              message: `Eliminare l'attività "${label}"? Sparirà anche dalla sezione Attività e non si può annullare.`,
+              confirmLabel: "Elimina attività",
+              tone: "danger",
+              icon: "Trash2"
+            });
+            if (!ok) return;
             await deleteTask(task.id);
             setEditingTaskId(null);
             setPreview(null);

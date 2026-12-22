@@ -22,6 +22,7 @@ import { SubjectProgressPanel } from "../components/SubjectProgressPanel";
 import { EXAMS_NEW_KEY, examPrefillFromEvent, findCalendarExam, isNullableCalendarExamRef, examTimeLabel, removeCalendarExam, replaceEventByDefault, type CalendarExamRef } from "../lib/calendarExams";
 import { UndoNotice } from "../components/StudySessionDrawers";
 import { Button, EmptyState, Field, HelpTip, IconButton, SectionTitle, Segmented, Tag, fileInputClass, inputClass, useBackCloses, useDialogLayer } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { DateTimeField } from "../components/DatePicker";
 import { Icon } from "../components/Icon";
 import { GradeDrawer } from "../components/GradeDrawer";
@@ -423,7 +424,14 @@ function PersonalExamsView({
 
   const removeExam = async (exam: Exam) => {
     const name = subjectName(subjects, exam.subjectId);
-    if (!window.confirm(`Eliminare l'esame di "${name}"? Sparisce anche dal calendario e, se ha un voto, dal libretto. Non si può annullare.`)) return;
+    const ok = await confirmDialog({
+      title: "Eliminare l'esame?",
+      message: `Eliminare l'esame di "${name}"? Sparisce anche dal calendario e, se ha un voto, dal libretto. Non si può annullare.`,
+      confirmLabel: "Elimina esame",
+      tone: "danger",
+      icon: "Trash2"
+    });
+    if (!ok) return;
     await deleteExam(exam.id);
     if (editingExam?.id === exam.id) closeForm();
   };

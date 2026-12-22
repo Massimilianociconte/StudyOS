@@ -9,6 +9,7 @@ import { hubRevokesPerBrowser, pairFirstError, parseRevokeOutcome, remoteRevokeR
 import { agentCloudLabels } from "./labels";
 import { AGENT_DESK_TEXT } from "./labels/agents";
 import { loadOnce } from "./loadOnce";
+import { warnDev } from "./log";
 import { selectPreferences, useStudyStore } from "../store/useStudyStore";
 
 export interface PendingAgentCall {
@@ -277,8 +278,9 @@ const handleCall = async (job: { id: string; name: string; args: Record<string, 
   let tools: AgentTools;
   try {
     tools = await loadAgentTools();
-  } catch {
+  } catch (error) {
     // Strumenti non caricati: né rischio né decisione (non c'è stata), solo l'esito.
+    warnDev("agentLink.loadTools", error);
     record({ tool: job.name, status: "failed", summary: job.name, actor: job.actorName });
     await deliver(job.id, { ok: false, code: "failed", error: TOOLS_UNAVAILABLE });
     return;
@@ -347,7 +349,8 @@ export const handleRemoteRequest = async (
   let tools: AgentTools;
   try {
     tools = await loadAgentTools();
-  } catch {
+  } catch (error) {
+    warnDev("agentLink.loadTools", error);
     return "left";
   }
   if (vaultClosed()) return "left";

@@ -57,6 +57,8 @@ export const AGENT_DESK_TEXT = {
   revokeAllButton: "Scollega gli assistenti di tutti",
   revokeAllPublicHint:
     "Su questo collegamento condiviso ogni browser può revocare solo i propri accessi: usa «Revoca gli accessi di questo browser» qui sopra.",
+  revokeAllLocalCliHint:
+    "Con un browser collegato tramite codice, per revocare tutti gli assistenti locali usa dal terminale: npm run agent -- --revoke-all.",
   revokeAllConfirm:
     "Scollega gli assistenti di tutte le persone che usano questo connettore, non solo i tuoi. Ognuno dovrà togliere il connettore StudyOS in ChatGPT o Claude e aggiungerlo di nuovo.",
   revokeAllConfirmLabel: "Scollega tutti",

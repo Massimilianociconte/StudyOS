@@ -30,6 +30,7 @@ import {
 } from "./persistence";
 import { chunkBySize, deletionTieStamp, indexCollections, legacySnapshotToRows, newerCopy, planMerge, planOrphanPuts, tieBreakStamp, wellFormedForJsonb, type PendingOutbox, type RemoteRow } from "./syncMerge";
 import { PERSONAL_COLLECTIONS, accountSwitchBlock, accountSwitchStep, personalRemovals, type AccountSwitchChoice } from "./accountSwitch";
+import { warnDev } from "./log";
 import { countOutbox, discardable, parkedRow, stuckItems, type StuckItem } from "./stuckOutbox";
 import { ACCOUNT_TEXT } from "./labels/account";
 import {
@@ -501,7 +502,7 @@ const push = async (userId: string) => {
   let sent = 0;
   let tieBroken = false;
   const failed: string[] = [];
-  const oversized: Array<{ row: SyncOutboxRow; size: number }> = [];
+  const oversized: Array<{ row: SyncOutboxRow; size: number; reason: "too-large" | "rejected" }> = [];
   const sendBatch = async (items: typeof prepared): Promise<void> => {
     assertStoreReady();
     try {
@@ -539,7 +540,7 @@ const push = async (userId: string) => {
         }
         const poisoned = items[0];
         if (!poisoned.row.deleted) {
-          oversized.push({ row: poisoned.row, size: poisoned.size });
+          oversized.push({ row: poisoned.row, size: poisoned.size, reason: "rejected" });
           failed.push(`Riga rifiutata dal cloud (${poisoned.row.key}): ${errorMessage(error)}`);
           return;
         }
@@ -551,7 +552,7 @@ const push = async (userId: string) => {
     const tooLarge = batch.find((item) => item.size > PUSH_MAX_BYTES);
     if (tooLarge) {
       // Non blocca il resto della coda: resta in outbox, segnata come ferma (sotto).
-      oversized.push({ row: tooLarge.row, size: tooLarge.size });
+      oversized.push({ row: tooLarge.row, size: tooLarge.size, reason: "too-large" });
       continue;
     }
     await sendBatch(batch);
@@ -562,8 +563,8 @@ const push = async (userId: string) => {
     // Una modifica locale le riaccoda senza segno e le rimette in gioco (P12).
     stuckSeen = -1;
     await outboxTransaction(async () => {
-      for (const { row, size } of oversized) {
-        const next = parkedRow(await db.syncOutbox.get(row.key), row, size);
+      for (const { row, size, reason } of oversized) {
+        const next = parkedRow(await db.syncOutbox.get(row.key), row, size, reason);
         if (next) await db.syncOutbox.put(next);
       }
     });
@@ -965,7 +966,8 @@ export const eraseAccountData = async (): Promise<"ok" | "local-only" | "failed"
   if (!currentSession()) return "failed";
   try {
     return (await eraseAccountItems()) === "ok" ? "ok" : "local-only";
-  } catch {
+  } catch (error) {
+    warnDev("cloudSync.eraseAll", error);
     return "failed";
   }
 };

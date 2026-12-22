@@ -7,6 +7,7 @@
 // un altro account.
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { getMeta, setMeta } from "./db";
+import { warnDev } from "./log";
 import { getSession, supabase } from "./supabase";
 import { realtimeGroupIds } from "./groups";
 import { getCloudSyncState, subscribeCloudSync } from "./cloudSyncState";
@@ -178,8 +179,9 @@ const watch = async (ids: string[], owner: number) => {
       if (!row) return;
       useGroupExamStore.getState().applySession(row);
       notifySoon();
-    } catch {
+    } catch (error) {
       // riga illeggibile: la prossima lettura completa la rimette a posto
+      warnDev("groupExamSync.sessionRow", error);
     }
   };
   const onOverride = (payload: { new?: Record<string, unknown> | null }) => {
@@ -187,8 +189,9 @@ const watch = async (ids: string[], owner: number) => {
     try {
       const row = overrideFromRow(payload.new);
       if (row) useGroupExamStore.getState().applyOverride(row);
-    } catch {
+    } catch (error) {
       // vedi sopra
+      warnDev("groupExamSync.overrideRow", error);
     }
   };
   // Una cancellazione vera (pulizia dopo 180 giorni, gruppo eliminato) porta solo l'id.
@@ -251,8 +254,9 @@ export const refreshGroupExams = (): Promise<boolean> => {
     // Un errore nelle notifiche non deve impedire di aprire il realtime.
     try {
       await notify();
-    } catch {
+    } catch (error) {
       // le notifiche si riprovano al prossimo giro
+      warnDev("groupExamSync.notify", error);
     }
     void watch(ids, owner);
     return true;
@@ -278,7 +282,8 @@ export const startGroupExamSync = async (): Promise<void> => {
   let session: Awaited<ReturnType<typeof getSession>>;
   try {
     session = await getSession();
-  } catch {
+  } catch (error) {
+    warnDev("groupExamSync.getSession", error);
     return;
   }
   if (startGen !== generation) return;

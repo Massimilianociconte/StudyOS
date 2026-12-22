@@ -100,7 +100,7 @@ test("M5: reminderSourceEvents non lancia con un piano rotto", () => {
 });
 
 test("M5: notify non ferma il realtime", () => {
-  assert.match(sync, /try \{\s*await notify\(\);\s*\} catch \{/);
+  assert.match(sync, /try \{\s*await notify\(\);\s*\} catch(?:\s*\([^)]*\))? \{/);
 });
 
 test("M6: finché gli appelli non sono confermati non si pianifica dalla copia salvata", () => {

@@ -1,8 +1,8 @@
-// Voci dell'outbox cloud che non partiranno mai così come sono (P12): oggi gli elementi oltre il limite
-// di un invio. Prima restavano in coda per sempre e bloccavano il cambio di account («modifiche cloud
-// in attesa») e «Esci e togli i dati da qui», senza dire quali fossero. Qui solo logica pura: la sync
-// le segna (`parkedRow`), i conteggi le tengono a parte e il pannello Account le elenca, ne scarica una
-// copia o le toglie dalla coda. Finché ci sono, cambio account e svuotamento restano fermi: togliere i
+// Voci dell'outbox cloud che non partiranno mai così come sono (P12): elementi oltre il limite di un
+// invio ("too-large") o rifiutati dalla validazione del server ("rejected"). Prima restavano in coda
+// per sempre e bloccavano il cambio di account («modifiche cloud in attesa») e «Esci e togli i dati
+// da qui», senza dire quali fossero. Qui solo logica pura: la sync le segna (`parkedRow`), i conteggi
+// le tengono a parte e il pannello Account le elenca, ne scarica una copia o le toglie dalla coda. Finché ci sono, cambio account e svuotamento restano fermi: togliere i
 // dati da qui perderebbe l'elemento, che nell'account non c'è.
 
 import type { StudySnapshot } from "../types";
@@ -20,18 +20,19 @@ export const countOutbox = (rows: ReadonlyArray<Pick<SyncOutboxRow, "parked">>) 
 };
 
 /**
- * La voce da scrivere per segnarla come troppo grande, o null se non va toccata: già partita,
- * riaccodata da una modifica nuova (queuedAt diverso, si rivaluta alla prossima passata), eliminazione,
- * o già segnata uguale.
+ * La voce da scrivere per segnarla come ferma ("too-large" o "rejected"), o null se non va toccata:
+ * già partita, riaccodata da una modifica nuova (queuedAt diverso, si rivaluta alla prossima passata),
+ * eliminazione, o già segnata uguale.
  */
 export const parkedRow = (
   current: SyncOutboxRow | undefined,
   evaluated: Pick<SyncOutboxRow, "queuedAt">,
-  size: number
+  size: number,
+  reason: StuckReason = "too-large"
 ): SyncOutboxRow | null => {
   if (!current || current.deleted || current.queuedAt !== evaluated.queuedAt) return null;
-  if (current.parked === "too-large" && current.parkedSize === size) return null;
-  return { ...current, parked: "too-large", parkedSize: size };
+  if (current.parked === reason && current.parkedSize === size) return null;
+  return { ...current, parked: reason, parkedSize: size };
 };
 
 export interface StuckItem {

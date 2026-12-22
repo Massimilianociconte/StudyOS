@@ -3,6 +3,7 @@
 import type { EventCategory } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
 import { createId } from "./id";
+import { warnDev } from "./log";
 import {
   gtaskListPrefix,
   isGoogleImportedEvent,
@@ -623,8 +624,9 @@ export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
         if (calendars.length) {
           state = { ...state, calendars };
         }
-      } catch {
+      } catch (error) {
         // Non bloccare la sync degli eventi se calendarList fallisce temporaneamente.
+        warnDev("gcal.calendarList", error);
       }
       if (isStale()) return { added: 0, updated: 0, deleted: 0, syncedAt: new Date().toISOString() };
 

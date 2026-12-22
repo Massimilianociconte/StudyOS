@@ -8,6 +8,7 @@ import { daysUntil, selectableSubjects, subjectColor, subjectName, urgentTasks }
 import { NO_SUBJECT_LABEL, PRIORITY_LABEL, PRIORITY_TONE, TASK_STATUS_LABEL, capitalizeFirst, formatMinutes } from "../lib/labels";
 import { FILTER_CHIP_TEXT, QUICK_TASK_TEXT, TASKS_HELP, TASKS_LIST_TEXT, TASKS_TEXT } from "../lib/labels/tasks";
 import { Button, EmptyState, HelpTip, IconButton, PageActions, Panel, SectionTitle, Segmented, Tag, inputClass } from "../components/ui";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { DateField } from "../components/DatePicker";
 import { Icon } from "../components/Icon";
 import { TaskEditorModal } from "../components/TaskEditorModal";
@@ -133,7 +134,14 @@ export function TasksView() {
   const confirmDelete = async (task: Task) => {
     const label = task.title.length > 80 ? `${task.title.slice(0, 77)}…` : task.title;
     const steps = task.subtasks.length ? ` e ${task.subtasks.length === 1 ? "il suo passaggio" : `i suoi ${task.subtasks.length} passaggi`}` : "";
-    if (!window.confirm(`Eliminare l'attività «${label}»${steps}? Non potrai recuperarla.`)) return false;
+    const ok = await confirmDialog({
+      title: "Eliminare l'attività?",
+      message: `Eliminare l'attività «${label}»${steps}? Non potrai recuperarla.`,
+      confirmLabel: "Elimina attività",
+      tone: "danger",
+      icon: "Trash2"
+    });
+    if (!ok) return false;
     await deleteTask(task.id);
     return true;
   };

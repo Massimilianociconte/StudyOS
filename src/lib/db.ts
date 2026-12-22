@@ -60,11 +60,12 @@ export interface SyncOutboxRow {
    */
   writer?: string;
   /**
-   * Voce che non partirà mai così com'è (stuckOutbox.ts): oltre il limite del cloud. Non conta tra le
-   * modifiche da inviare; una modifica locale riaccoda la voce senza segno e la rimette in gioco.
+   * Voce che non partirà mai così com'è (stuckOutbox.ts): oltre il limite del cloud ("too-large")
+   * o rifiutata dalla validazione del server ("rejected"). Non conta tra le modifiche da inviare;
+   * una modifica locale riaccoda la voce senza segno e la rimette in gioco.
    */
-  parked?: "too-large";
-  /** Dimensione dell'invio rifiutato, in byte (per l'elenco nel pannello Account). */
+  parked?: "too-large" | "rejected";
+  /** Dimensione dell'invio fermo, in byte (per l'elenco nel pannello Account). */
   parkedSize?: number;
 }
 

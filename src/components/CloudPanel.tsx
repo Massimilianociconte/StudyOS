@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { localDayKey } from "../lib/dates";
 import { Button, Field, Panel, PasswordInput, Pill, inputClass } from "./ui";
+import { confirmDialog } from "./ConfirmDialog";
 import { whenPersisted } from "../lib/persistence";
 import { signOutThisDevice } from "../lib/deviceSignOut";
 import { turnOffPushHere } from "../lib/pushDevice";
@@ -129,6 +130,15 @@ function StuckItems({ count, onInfo }: { count: number; onInfo: (info: { kind: "
     }
   };
 
+  const hasRejected = items.some((item) => item.reason === "rejected");
+  const hasTooLarge = items.some((item) => item.reason === "too-large");
+  const onlyRejected = hasRejected && !hasTooLarge;
+  const headline = onlyRejected
+    ? ACCOUNT_TEXT.stuckRejectedText(count)
+    : hasRejected && hasTooLarge
+      ? ACCOUNT_TEXT.stuckMixedText(count, CLOUD_ITEM_MAX_KB)
+      : ACCOUNT_TEXT.stuckText(count, CLOUD_ITEM_MAX_KB);
+
   return (
     <div
       role="group"
@@ -138,19 +148,22 @@ function StuckItems({ count, onInfo }: { count: number; onInfo: (info: { kind: "
       <p id="account-stuck-title" className="text-sm font-black text-[var(--warning-text)]">
         {ACCOUNT_TEXT.stuckTitle}
       </p>
-      <p className="text-sm font-bold text-[var(--warning-text)]">{ACCOUNT_TEXT.stuckText(count, CLOUD_ITEM_MAX_KB)}</p>
-      <p className="text-sm text-[var(--warning-text)]">{ACCOUNT_TEXT.stuckWhich(CLOUD_ITEM_MAX_KB)}</p>
+      <p className="text-sm font-bold text-[var(--warning-text)]">{headline}</p>
+      <p className="text-sm text-[var(--warning-text)]">
+        {onlyRejected ? ACCOUNT_TEXT.stuckRejectedWhich : ACCOUNT_TEXT.stuckWhich(CLOUD_ITEM_MAX_KB)}
+      </p>
       {items.length ? (
         <ul className="grid grid-cols-1 gap-1 text-sm text-[var(--warning-text)]">
           {items.map((item) => (
             <li key={item.key} className="min-w-0 break-words">
-              «{item.title || ACCOUNT_TEXT.stuckUntitled}» · {formatSize(item.size)}
+              «{item.title || ACCOUNT_TEXT.stuckUntitled}» · {formatSize(item.size)} ·{" "}
+              {item.reason === "rejected" ? ACCOUNT_TEXT.stuckReasonRejected : ACCOUNT_TEXT.stuckReasonTooLarge}
               {item.here ? "" : ` · ${ACCOUNT_TEXT.stuckNotHere}`}
             </li>
           ))}
         </ul>
       ) : null}
-      <p className="text-sm text-[var(--warning-text)]">{ACCOUNT_TEXT.stuckFix}</p>
+      <p className="text-sm text-[var(--warning-text)]">{onlyRejected ? ACCOUNT_TEXT.stuckRejectedFix : ACCOUNT_TEXT.stuckFix}</p>
       <p className="text-sm text-[var(--warning-text)]">{ACCOUNT_TEXT.stuckBlocks}</p>
       {asking ? (
         <div className="grid grid-cols-1 gap-2">
@@ -403,7 +416,14 @@ export function CloudPanel() {
     // lascerebbe qui in chiaro (il vault sparisce). Si chiede: eliminarli, o restare e aspettare.
     const plainLeft = await pendingFilesLeftPlain().catch(() => [] as string[]);
     if (plainLeft.length) {
-      if (!window.confirm(FILE_TEXT.leavePendingAsk(plainLeft.length))) return;
+      const ok = await confirmDialog({
+        title: "File locali non ancora caricati",
+        message: FILE_TEXT.leavePendingAsk(plainLeft.length),
+        confirmLabel: "Elimina file ed esci",
+        tone: "danger",
+        icon: "Trash2"
+      });
+      if (!ok) return;
       try {
         await deleteLocalFiles(plainLeft);
       } catch (error) {
@@ -442,12 +462,15 @@ export function CloudPanel() {
   };
 
   const handleForcePull = async () => {
-    if (
-      !window.confirm(
-        "Riscaricare tutto dall'account?\n\nPer ogni elemento salvato nell'account, la versione dell'account sostituisce quella di questo dispositivo. Gli elementi che esistono solo qui restano."
-      )
-    )
-      return;
+    const ok = await confirmDialog({
+      title: "Riscaricare tutto dall'account?",
+      message:
+        "Per ogni elemento salvato nell'account, la versione dell'account sostituisce quella di questo dispositivo. Gli elementi che esistono solo qui restano.",
+      confirmLabel: "Riscarica tutto",
+      tone: "primary",
+      icon: "Download"
+    });
+    if (!ok) return;
     setBusy(true);
     setInfo(null);
     try {

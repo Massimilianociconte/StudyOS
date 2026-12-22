@@ -6,6 +6,7 @@
 // obiettivi" quando cambia, e crea la riga del profilo al primo accesso dopo l'aggiornamento.
 
 import { getCloudSyncState, subscribeCloudSync } from "./cloudSyncState";
+import { warnDev } from "./log";
 import { peopleLabels } from "./labels";
 import {
   DISPLAY_NAME_MAX,
@@ -153,8 +154,9 @@ const pushName = async () => {
       .from("studyos_profiles")
       .upsert({ user_id: me, display_name: name }, { onConflict: "user_id", ignoreDuplicates: !name });
     if (!error && getCloudSyncState().session?.user.id === me) sentName = key;
-  } catch {
+  } catch (error) {
     // Rete assente: si riprova alla prossima modifica, al prossimo accesso o quando torna la rete.
+    warnDev("peopleSync.pushName", error);
   }
 };
 

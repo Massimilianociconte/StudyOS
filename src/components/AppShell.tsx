@@ -23,6 +23,7 @@ import { QUICK_ADD_EVENT, type QuickAddRequest } from "../lib/quickAdd";
 import { goToView } from "../hooks/useLinkedUiState";
 import { OPEN_NOTIFICATIONS_EVENT, parseOpenTarget, requestAgentRequestsCheck, requestOpenNotifications } from "../lib/openLink";
 import { PushPrompt } from "./PushPrompt";
+import { ConfirmDialogHost } from "./ConfirmDialog";
 import { ActiveFocusClock } from "./ActiveFocusClock";
 import { ViewErrorBoundary } from "./ViewErrorBoundary";
 import { useToday } from "../hooks/useToday";
@@ -676,6 +677,7 @@ export function AppShell({ children, focusClockAvailable }: PropsWithChildren<{ 
         </DeferredPart>
       ) : null}
       <PushPrompt />
+      <ConfirmDialogHost />
     </main>
   );
 }

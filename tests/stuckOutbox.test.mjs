@@ -25,6 +25,12 @@ test("P12: la voce troppo grande si segna come ferma solo se è ancora quella va
   assert.equal(parkedRow(row("note:n1", 11), evaluated, 1_500_000), null);
   // Già segnata uguale: nessuna scrittura.
   assert.equal(parkedRow(parked, evaluated, 1_500_000), null);
+  // Motivo "rejected" distinto da "too-large".
+  const rejected = parkedRow(evaluated, evaluated, 1_200, "rejected");
+  assert.deepEqual(rejected, { ...evaluated, parked: "rejected", parkedSize: 1_200 });
+  assert.ok(isStuck(rejected));
+  assert.equal(parkedRow(rejected, evaluated, 1_200, "rejected"), null);
+  assert.equal(parkedRow(rejected, evaluated, 1_200, "too-large")?.parked, "too-large");
   // Le eliminazioni non sono mai troppo grandi; voce già partita: niente.
   assert.equal(parkedRow(row("note:n1", 10, { deleted: true }), evaluated, 1_500_000), null);
   assert.equal(parkedRow(undefined, evaluated, 1_500_000), null);

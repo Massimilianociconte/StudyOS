@@ -388,8 +388,55 @@ const runStdio = async () => {
   process.exit(0);
 };
 
-const mode = process.argv.includes("--hub") ? "hub" : process.argv.includes("--stdio") || !process.stdin.isTTY ? "stdio" : "hub";
-if (mode === "hub") {
+const runRevokeAll = async () => {
+  await mkdir(HOME, { recursive: true, mode: 0o700 });
+  await readSecrets();
+  let hubUp = false;
+  try {
+    const response = await fetch(`${AGENT_HUB_ORIGIN}/health`);
+    hubUp = response.ok;
+  } catch {
+    hubUp = false;
+  }
+  if (hubUp) {
+    const response = await fetch(`${AGENT_HUB_ORIGIN}/oauth/revoke`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ token: secrets.bridgeToken, scope: "all" })
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Revoca non riuscita (HTTP ${response.status})${detail ? `: ${detail.slice(0, 160)}` : ""}`);
+    }
+    process.stdout.write("Tutti gli assistenti locali sono stati scollegati dall'hub attivo.\n");
+    return;
+  }
+  const emptyOauth: PersistedOauth = {
+    clients: [],
+    requests: [],
+    codes: [],
+    access: [],
+    refresh: [],
+    rotated: []
+  };
+  await writeFile(OAUTH_PATH, JSON.stringify(emptyOauth), { mode: 0o600 });
+  await chmod(OAUTH_PATH, 0o600);
+  process.stdout.write("Hub spento: tutti i token e client OAuth locali sono stati azzerati in ~/.studyos/oauth.json.\n");
+};
+
+const mode = process.argv.includes("--revoke-all")
+  ? "revoke-all"
+  : process.argv.includes("--hub")
+    ? "hub"
+    : process.argv.includes("--stdio") || !process.stdin.isTTY
+      ? "stdio"
+      : "hub";
+if (mode === "revoke-all") {
+  runRevokeAll().catch((error) => {
+    process.stderr.write(`${error instanceof Error ? error.message : "Revoca non riuscita."}\n`);
+    process.exit(1);
+  });
+} else if (mode === "hub") {
   runHub().catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : "Avvio non riuscito."}\n`);
     process.exit(1);

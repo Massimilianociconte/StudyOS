@@ -9,6 +9,7 @@ import { MAX_GRADE, MIN_GRADE, examToRecord, isValidGrade } from "../lib/grades"
 import { examDraftChanged, failedExamPatch, markSubjectPassed, outcomeOf, recordDateFor, recordInstantFor, withoutDateToDecide, type ExamOutcome } from "../lib/examOutcome";
 import { DateField, DateTimeField } from "./DatePicker";
 import { Button, Drawer, Field, HelpTip, inputClass } from "./ui";
+import { confirmDialog } from "./ConfirmDialog";
 import { CAREER_HELP, GRADE_TEXT } from "../lib/labels/career";
 import { useOnce } from "../hooks/useOnce";
 import { SubjectDuplicateError, exactDuplicate } from "../lib/subjectIdentity";
@@ -200,7 +201,14 @@ export function GradeDrawer({
 
   const remove = async () => {
     if (!exam || !once.take()) return;
-    if (!window.confirm(`Eliminare il voto di "${subjectName}"? L'esame viene tolto dal libretto e le medie si aggiornano. Non si può annullare.`)) {
+    const ok = await confirmDialog({
+      title: "Eliminare il voto?",
+      message: `Eliminare il voto di "${subjectName}"? L'esame viene tolto dal libretto e le medie si aggiornano. Non si può annullare.`,
+      confirmLabel: "Elimina voto",
+      tone: "danger",
+      icon: "Trash2"
+    });
+    if (!ok) {
       once.release();
       return;
     }

@@ -567,8 +567,9 @@ test("L5: uscendo con la password dell'app, i file non ancora caricati si elimin
   const panel = read("src/components/CloudPanel.tsx");
   const leave = bodyOf(panel, "const leaveRemovingData", "const handleForcePull");
   assert.ok(leave.indexOf("pendingFilesLeftPlain()") > 0);
-  assert.ok(leave.indexOf("window.confirm(FILE_TEXT.leavePendingAsk(") < leave.indexOf("turnOffPushHere()"), "prima di uscire");
-  assert.match(leave, /if \(!window\.confirm\(FILE_TEXT\.leavePendingAsk\(plainLeft\.length\)\)\) return;/, "Annulla: resta collegato");
+  assert.ok(leave.indexOf("confirmDialog({") < leave.indexOf("turnOffPushHere()"), "prima di uscire");
+  assert.ok(leave.includes("FILE_TEXT.leavePendingAsk(plainLeft.length)"), "messaggio esplicito");
+  assert.match(leave, /if \(!ok\) return;/, "Annulla: resta collegato");
   assert.match(leave, /await deleteLocalFiles\(plainLeft\);/);
   const files = read("src/lib/attachmentFiles.ts");
   assert.match(bodyOf(files, "export const pendingFilesLeftPlain", "export const markUploaded"), /if \(!mode \|\| !key\) return \[\];/);
