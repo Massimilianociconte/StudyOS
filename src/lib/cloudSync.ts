@@ -189,6 +189,32 @@ const outboxTransaction = <T,>(work: () => Promise<T>) =>
   });
 
 
+const VALIDATION_ERROR_CODES = new Set(["P0001", "22P02", "22023", "22003", "22001", "23502", "23514"]);
+const isValidationError = (error: unknown): boolean => {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && VALIDATION_ERROR_CODES.has(code);
+};
+
+const newerCursor = (current: string | null, candidate: string): string => {
+  if (!current) return candidate;
+  const candidateAt = Date.parse(candidate);
+  const currentAt = Date.parse(current);
+  return Number.isFinite(candidateAt) && (!Number.isFinite(currentAt) || candidateAt > currentAt) ? candidate : current;
+};
+
+const clearTimers = () => {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  retryAttempt = 0;
+};
+
 const schedule = (delay: number) => {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
@@ -335,7 +361,7 @@ const pull = async (userId: string, force = false) => {
     if (!rows.length) break;
     applied += await mergeRows(userId, rows, force);
     for (const row of rows) {
-      if (!maxSeen || row.updated_at > maxSeen) maxSeen = row.updated_at;
+      maxSeen = newerCursor(maxSeen, row.updated_at);
     }
     if (rows.length < PAGE_SIZE) break;
     const last = rows[rows.length - 1];
@@ -476,27 +502,21 @@ const push = async (userId: string) => {
   let tieBroken = false;
   const failed: string[] = [];
   const oversized: Array<{ row: SyncOutboxRow; size: number }> = [];
-  for (const batch of chunkBySize(prepared, (item) => item.size, PUSH_MAX_BYTES, PUSH_MAX_ROWS)) {
-    const tooLarge = batch.find((item) => item.size > PUSH_MAX_BYTES);
-    if (tooLarge) {
-      // Non blocca il resto della coda: resta in outbox, segnata come ferma (sotto).
-      oversized.push({ row: tooLarge.row, size: tooLarge.size });
-      continue;
-    }
+  const sendBatch = async (items: typeof prepared): Promise<void> => {
     assertStoreReady();
     try {
-      const results = await pushEntityRows(userId, clientId, batch.map((item) => item.push));
+      const results = await pushEntityRows(userId, clientId, items.map((item) => item.push));
       const accepted = new Set(results.filter((result) => result.accepted).map((result) => `${result.entity_type}:${result.entity_id}`));
       // Rimuove dall'outbox solo le voci accettate e non riaccodate nel frattempo.
       await outboxTransaction(async () => {
-        for (const item of batch) {
+        for (const item of items) {
           if (!accepted.has(item.row.key)) continue;
           const current = await db.syncOutbox.get(item.row.key);
           if (current && current.queuedAt === item.row.queuedAt) await db.syncOutbox.delete(item.row.key);
         }
       });
       sent += accepted.size;
-      for (const item of batch) {
+      for (const item of items) {
         if (accepted.has(item.row.key)) continue;
         const remote = await pullEntityRow(userId, item.row.entityType, item.row.entityId);
         if (remote) await mergeRows(userId, [remote], false);
@@ -510,8 +530,31 @@ const push = async (userId: string) => {
       }
     } catch (error) {
       if (error instanceof SyncSuspendedError || error instanceof SessionChangedError) throw error;
+      if (isValidationError(error)) {
+        if (items.length > 1) {
+          const mid = Math.ceil(items.length / 2);
+          await sendBatch(items.slice(0, mid));
+          await sendBatch(items.slice(mid));
+          return;
+        }
+        const poisoned = items[0];
+        if (!poisoned.row.deleted) {
+          oversized.push({ row: poisoned.row, size: poisoned.size });
+          failed.push(`Riga rifiutata dal cloud (${poisoned.row.key}): ${errorMessage(error)}`);
+          return;
+        }
+      }
       failed.push(errorMessage(error));
     }
+  };
+  for (const batch of chunkBySize(prepared, (item) => item.size, PUSH_MAX_BYTES, PUSH_MAX_ROWS)) {
+    const tooLarge = batch.find((item) => item.size > PUSH_MAX_BYTES);
+    if (tooLarge) {
+      // Non blocca il resto della coda: resta in outbox, segnata come ferma (sotto).
+      oversized.push({ row: tooLarge.row, size: tooLarge.size });
+      continue;
+    }
+    await sendBatch(batch);
   }
   if (oversized.length) {
     // Voci che non partiranno mai così come sono: segnate come ferme, fuori dal conteggio delle
@@ -562,7 +605,7 @@ const firstSync = async (userId: string) => {
   assertSameSession(userId);
   assertNoLocalReset();
   await setMeta(metaKeys.merged(userId), new Date().toISOString());
-  const maxSeen = rows.reduce<string | null>((max, row) => (!max || row.updated_at > max ? row.updated_at : max), null);
+  const maxSeen = rows.reduce<string | null>((max, row) => newerCursor(max, row.updated_at), null);
   // Senza stato locale disponibile non si può accodare nulla: il flag "migrated" non va scritto.
   assertStoreReady();
   await enqueueAllLocal(new Set(rows.map((row) => `${row.entity_type}:${row.entity_id}`)));
@@ -625,14 +668,20 @@ const bindUser = async (userId: string) => {
     const removals = personalRemovals(pickCollections(store));
     if (removals.length) await store.applyRemoteChanges(removals);
   }
+  assertSameSession(userId);
+  assertStoreReady();
   // Solo un account precedente noto consente di scartare una coda già vuota.
   // Al primo collegamento i tombstone creati offline devono restare in coda.
-  if (bound) await outboxTransaction(() => db.syncOutbox.clear());
-  await deleteMeta(metaKeys.cursor(userId));
-  await deleteMeta(metaKeys.migrated(userId));
-  await deleteMeta(metaKeys.merged(userId));
-  await deleteMeta(metaKeys.switchAsked);
-  await setMeta(metaKeys.boundUser, userId);
+  await db.transaction("rw", [db.meta, db.syncOutbox], async () => {
+    assertSameSession(userId);
+    assertStoreReady();
+    if (bound) await db.syncOutbox.clear();
+    await db.meta.delete(metaKeys.cursor(userId));
+    await db.meta.delete(metaKeys.migrated(userId));
+    await db.meta.delete(metaKeys.merged(userId));
+    await db.meta.delete(metaKeys.switchAsked);
+    await db.meta.put({ key: metaKeys.boundUser, value: userId });
+  });
   return true;
 };
 
@@ -774,6 +823,7 @@ const applySession = async (session: Session | null) => {
   if (!session) {
     // Una richiesta di riscaricare tutto vale per l'account che l'ha chiesta, non per il prossimo.
     forceNextPull = false;
+    clearTimers();
     await stopRealtime();
     setState({
       session: null,
@@ -841,8 +891,7 @@ export const initCloudSync = async () => {
 };
 
 export const teardownCloudSync = () => {
-  if (debounceTimer) clearTimeout(debounceTimer);
-  if (retryTimer) clearTimeout(retryTimer);
+  clearTimers();
   void stopRealtime();
   cleanups.splice(0).forEach((cleanup) => cleanup());
   initialized = false;

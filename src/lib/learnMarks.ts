@@ -47,18 +47,20 @@ const byPosition = (card: Flashcard | undefined) => (card && Number.isFinite(car
 /** Segni che puntano a elementi che esistono ancora (propri o condivisi), con i loro dati. */
 export const resolveDoubts = (marks: readonly StudyMark[], sources: readonly MarkSource[]): DoubtItem[] => {
   if (!marks.length) return [];
+  const keyOf = (ownerId: string | undefined, id: string) => `${ownerId ?? ""}\0${id}`;
   const cards = new Map<string, { card: Flashcard; source: MarkSource }>();
   const questions = new Map<string, { question: QuizQuestion; source: MarkSource }>();
   const quizzes = new Map<string, Quiz>();
   for (const source of sources) {
-    for (const card of source.bundle.flashcards) cards.set(card.id, { card, source });
-    for (const question of source.bundle.quizQuestions) questions.set(question.id, { question, source });
-    for (const quiz of source.bundle.quizzes) quizzes.set(quiz.id, quiz);
+    const ownerId = source.owner?.id;
+    for (const card of source.bundle.flashcards) cards.set(keyOf(ownerId, card.id), { card, source });
+    for (const question of source.bundle.quizQuestions) questions.set(keyOf(ownerId, question.id), { question, source });
+    for (const quiz of source.bundle.quizzes) quizzes.set(keyOf(ownerId, quiz.id), quiz);
   }
   const out: DoubtItem[] = [];
   for (const mark of marks) {
     if (mark.kind === "card") {
-      const hit = cards.get(mark.id);
+      const hit = cards.get(keyOf(mark.ownerId, mark.id));
       if (!hit) continue;
       const { card, source } = hit;
       out.push({
@@ -69,10 +71,10 @@ export const resolveDoubts = (marks: readonly StudyMark[], sources: readonly Mar
         ...(source.owner ? { owner: source.owner } : {})
       });
     } else if (mark.kind === "question") {
-      const hit = questions.get(mark.id);
+      const hit = questions.get(keyOf(mark.ownerId, mark.id));
       if (!hit) continue;
       const { question, source } = hit;
-      const quiz = quizzes.get(question.quizId);
+      const quiz = quizzes.get(keyOf(source.owner?.id, question.quizId));
       out.push({
         mark,
         question,

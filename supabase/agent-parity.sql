@@ -299,7 +299,7 @@ begin
       from public.studyos_group_members as m
       where m.group_id = any (v_ids)), '[]'::jsonb),
     'resources', coalesce((
-      select jsonb_agg(to_jsonb(r) order by r.id)
+      select jsonb_agg(to_jsonb(r) - 'added_by_user_id' order by r.id)
       from (
         select * from public.studyos_group_resources as x
         where x.group_id = any (v_ids)
@@ -307,7 +307,7 @@ begin
         limit 5000
       ) as r), '[]'::jsonb),
     'activities', coalesce((
-      select jsonb_agg(to_jsonb(a) order by a.created_at desc, a.id)
+      select jsonb_agg(to_jsonb(a) - 'actor_user_id' order by a.created_at desc, a.id)
       from (
         select * from public.studyos_group_activity as x
         where x.group_id = any (v_ids)
@@ -333,7 +333,15 @@ declare
   v_id text := p_resource->>'id';
   v_row public.studyos_group_resources;
 begin
-  if coalesce(jsonb_typeof(p_resource), '') <> 'object' or coalesce(v_id, '') = '' or coalesce(v_group, '') = '' then
+  if coalesce(jsonb_typeof(p_resource), '') <> 'object'
+     or octet_length(p_resource::text) > 65536
+     or coalesce(v_id, '') = '' or char_length(v_id) > 128
+     or coalesce(v_group, '') = '' or char_length(v_group) > 128
+     or coalesce(p_resource->>'kind', 'note') not in ('link', 'note')
+     or char_length(coalesce(p_resource->>'title', '')) > 300
+     or char_length(coalesce(p_resource->>'url', '')) > 2048
+     or char_length(coalesce(p_resource->>'body', '')) > 20000
+     or char_length(coalesce(p_resource->>'added_by_display_name', '')) > 120 then
     return jsonb_build_object('status', 'invalid');
   end if;
   if not public.studyos_is_group_member(v_group) then
@@ -470,7 +478,7 @@ begin
       from (
         select i.id, i.user_id, i.entity_type, i.entity_id, i.deleted, i.updated_at,
           case when jsonb_typeof(i.payload) = 'object'
-            then i.payload - array['dataUrl', 'cover', 'avatarDataUrl']
+            then i.payload - array['dataUrl', 'cover', 'avatarDataUrl', 'storedFile']
             else i.payload end as payload
         from wanted as w
         join public.studyos_items as i on i.user_id = w.owner_id and i.entity_type = any (w.types)
@@ -770,10 +778,15 @@ declare
 begin
   -- coalesce: con un valore assente jsonb_typeof dà null e il confronto non scatterebbe.
   if coalesce(jsonb_typeof(p_state), '') <> 'object' or octet_length(p_state::text) > 8192
-     or coalesce(jsonb_typeof(p_state->'changedAt'), '') <> 'number' then
+     or coalesce(jsonb_typeof(p_state->'changedAt'), '') <> 'number'
+     or (p_state->>'changedAt') !~ '^[0-9]{1,16}$' then
     raise exception 'Stato del timer non valido.' using errcode = '22023';
   end if;
-  v_changed := floor((p_state->>'changedAt')::numeric)::bigint;
+  if (p_state->>'changedAt')::numeric > 9007199254740991
+     or (p_state->>'changedAt')::numeric > floor(extract(epoch from now() + interval '1 day') * 1000) then
+    raise exception 'Stato del timer non valido.' using errcode = '22023';
+  end if;
+  v_changed := (p_state->>'changedAt')::bigint;
   insert into public.studyos_timer_states as t (user_id, state, changed_at, updated_at)
   values (p_user, p_state, v_changed, now())
   on conflict (user_id) do update set state = excluded.state, changed_at = excluded.changed_at, updated_at = now()
@@ -838,10 +851,15 @@ begin
     raise exception 'Collegamento dell''assistente non valido o revocato.' using errcode = '28000';
   end if;
   if coalesce(jsonb_typeof(p_state), '') <> 'object' or octet_length(p_state::text) > 8192
-     or coalesce(jsonb_typeof(p_state->'changedAt'), '') <> 'number' then
+     or coalesce(jsonb_typeof(p_state->'changedAt'), '') <> 'number'
+     or (p_state->>'changedAt') !~ '^[0-9]{1,16}$' then
     raise exception 'Stato del timer non valido.' using errcode = '22023';
   end if;
-  v_changed := floor((p_state->>'changedAt')::numeric)::bigint;
+  if (p_state->>'changedAt')::numeric > 9007199254740991
+     or (p_state->>'changedAt')::numeric > floor(extract(epoch from now() + interval '1 day') * 1000) then
+    raise exception 'Stato del timer non valido.' using errcode = '22023';
+  end if;
+  v_changed := (p_state->>'changedAt')::bigint;
   if p_expected is null then
     insert into public.studyos_timer_states as t (user_id, state, changed_at, updated_at)
     values (v_user, p_state, v_changed, now())

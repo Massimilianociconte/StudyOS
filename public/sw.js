@@ -192,7 +192,7 @@ const handlePush = async (payload) => {
 self.addEventListener("push", (event) => {
   const payload = readPushPayload(event);
   // Se qualcosa va storto non si sa più di quale account sia la push: solo il testo generico.
-  event.waitUntil(handlePush(payload).catch(() => showPush(payload.account ? { ...PUSH_FALLBACK, tag: payload.tag } : payload, false)));
+  event.waitUntil(handlePush(payload).catch(() => showPush({ ...PUSH_FALLBACK, tag: payload.tag }, false)));
 });
 
 // Solo pagine dell'app: mai un altro sito, anche se il contenuto di una push fosse manomesso.
@@ -218,10 +218,10 @@ self.addEventListener("notificationclick", (event) => {
       if (client) {
         try {
           await client.focus();
-          await client.navigate(target);
+          client.postMessage({ type: "studyos-open-link", url: target });
           return;
         } catch {
-          // scheda non controllata dal service worker o chiusa nel frattempo: se ne apre una nuova
+          // scheda non raggiungibile o chiusa nel frattempo: se ne apre una nuova
         }
       }
       await self.clients.openWindow(target);

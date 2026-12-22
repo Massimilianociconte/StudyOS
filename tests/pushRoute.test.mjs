@@ -293,9 +293,29 @@ test("/push: endpoint non ASCII, con spazi o caratteri di controllo si scartano 
     "https://fcm.googleapis.com/fcm/send/è",
     "https://fcm.googleapis.com/fcm send",
     "https://fcm.googleapis.com/\u0001",
-    "https://ex😀.example/a"
+    "https://ex😀.example/a",
+    "https://evil.example/push",
+    "https://127.0.0.1/push",
+    "https://[::1]/push",
+    "https://fcm.googleapis.com:8443/fcm/send/a",
+    "https://fcm.googleapis.com./fcm/send/a",
+    "https://evil-fcm.googleapis.com/fcm/send/a"
   ]) {
     assert.equal(parseSubscription({ endpoint, ...keys }), null, JSON.stringify(endpoint));
+  }
+  for (const allowed of [
+    "https://fcm.googleapis.com/fcm/send/ok",
+    "https://fcm.googleapis.com:443/fcm/send/ok",
+    "https://android.googleapis.com/gcm/send/ok",
+    "https://jmt17.google.com/push/ok",
+    "https://push.services.mozilla.com/wpush/v2/ok",
+    "https://updates.push.services.mozilla.com/wpush/v2/ok",
+    "https://updates-autopush.push.services.mozilla.com/wpush/v2/ok",
+    "https://web.push.apple.com/QGx",
+    "https://api.sandbox.push.apple.com/3/device/abc",
+    "https://wns2-db5p.notify.windows.com/w/?token=abc"
+  ]) {
+    assert.ok(parseSubscription({ endpoint: allowed, ...keys }), allowed);
   }
 });
 

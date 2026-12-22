@@ -143,9 +143,10 @@ prefisso `studyos_`, tranne quelle di un'estensione) e ogni funzione `SECURITY D
 - **`anon_closed_ready`**: `anon` (chi usa la chiave pubblica senza accesso) non ha privilegi
   su quelle tabelle e nessuna policy vale per `anon` o `public`, nemmeno sui file.
 - **`definer_functions_ready`**: ogni funzione definer fissa il `search_path`, e `anon` non la
-  può chiamare. Le eccezioni sono otto:
-  - i cinque ingressi del connettore remoto, la lettura degli appelli dei gruppi per il connettore
-    (`studyos_agent_group_snapshot`) e `push_gone`, che controllano un segreto;
+  può chiamare. Le eccezioni sono 23 (elenco completo in `anon_entry` di `verify.sql`):
+  - i cinque ingressi base del connettore remoto (`agent.sql`), la lettura degli appelli dei gruppi
+    (`studyos_agent_group_snapshot`), i 15 ingressi del connettore remoto alla pari (`agent-parity.sql`)
+    e `push_gone`, che controllano tutti un segreto;
   - `studyos_keepalive`, che non tocca dati.
 - **`security_issues`**: vuota se va tutto bene, altrimenti l'elenco degli oggetti da sistemare
   (solo nomi).

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { format, parseISO } from "date-fns";
+import { format, isValid, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
+import { useShallow } from "zustand/react/shallow";
 import type { Task } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
 import { daysUntil, selectableSubjects, subjectColor, subjectName, urgentTasks } from "../lib/selectors";
@@ -42,13 +43,15 @@ const isOpen = isOpenTask;
 const isOverdue = (task: Task) => isOverdueTask(task);
 
 const dueLabel = (date: string, overdue = false) => {
+  const parsed = parseISO(date);
+  if (!isValid(parsed)) return "";
   const days = daysUntil(date);
   if (days === 0) return "Oggi";
   if (days === 1) return "Domani";
   if (days === -1) return overdue ? "Scaduta ieri" : "Ieri";
   if (days < -1) return overdue ? `Scaduta da ${-days} giorni` : `${-days} giorni fa`;
-  if (days < 7) return capitalizeFirst(format(parseISO(date), "EEEE d", { locale: it }));
-  return format(parseISO(date), "d MMM", { locale: it });
+  if (days < 7) return capitalizeFirst(format(parsed, "EEEE d", { locale: it }));
+  return format(parsed, "d MMM", { locale: it });
 };
 
 /** Gruppi temporali della lista: ciò che scade prima sta in alto. */
@@ -78,7 +81,17 @@ export function TasksView() {
   const [createOpen, setCreateOpen] = useState(false);
   // Messaggio sotto l'aggiunta rapida (attività aggiunta, timer avviato): si toglie da solo.
   const [notice, setNotice] = useState("");
-  const { tasks, subjects, addTask, updateTask, toggleTask, deleteTask, setActiveView } = useStudyStore();
+  const { tasks, subjects, addTask, updateTask, toggleTask, deleteTask, setActiveView } = useStudyStore(
+    useShallow((state) => ({
+      tasks: state.tasks,
+      subjects: state.subjects,
+      addTask: state.addTask,
+      updateTask: state.updateTask,
+      toggleTask: state.toggleTask,
+      deleteTask: state.deleteTask,
+      setActiveView: state.setActiveView
+    }))
+  );
   const share = useShareAction(["tasks"]);
   const editingTask = editingTaskId ? tasks.find((task) => task.id === editingTaskId) ?? null : null;
   const hasAnyTask = tasks.length > 0;

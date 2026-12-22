@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { format, isSameDay, parseISO } from "date-fns";
+import { format, isSameDay, isValid, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
+import { useShallow } from "zustand/react/shallow";
 import type { AppView, Subject } from "../types";
 import type { BarbCourse } from "../lib/university/types";
 import { openQuickAdd } from "../lib/quickAdd";
@@ -198,13 +199,32 @@ function StudyAction({ onGo }: { onGo: () => void }) {
 }
 
 export function DashboardView() {
-  const store = useStudyStore();
-  const { events, tasks, subjects, exams, sessions, attachments, goals, topics, setActiveView, toggleTask, updatePreferences } = store;
+  const { events, tasks, subjects, exams, sessions, attachments, goals, topics, preferences, themeMode, setActiveView, toggleTask, updatePreferences } = useStudyStore(
+    useShallow((state) => ({
+      events: state.events,
+      tasks: state.tasks,
+      subjects: state.subjects,
+      exams: state.exams,
+      sessions: state.sessions,
+      attachments: state.attachments,
+      goals: state.goals,
+      topics: state.topics,
+      preferences: state.preferences,
+      themeMode: state.settings.themeMode,
+      setActiveView: state.setActiveView,
+      toggleTask: state.toggleTask,
+      updatePreferences: state.updatePreferences
+    }))
+  );
   // Oggi e settimana si aggiornano a mezzanotte anche con la Home aperta.
   useToday();
   const today = todayEvents(events);
   const now = new Date();
-  const todayTasks = tasks.filter((task) => task.dueDate && task.status !== "archived" && isSameDay(parseISO(task.dueDate), now));
+  const todayTasks = tasks.filter((task) => {
+    if (!task.dueDate || task.status === "archived") return false;
+    const due = parseISO(task.dueDate);
+    return isValid(due) && isSameDay(due, now);
+  });
   const urgent = urgentTasks(tasks, 4);
   // Da domani in poi: prima si prendevano i primi 6 da oggi e poi si toglievano quelli di oggi, così con
   // tanti impegni oggi "Prossimi giorni" restava vuoto.
@@ -216,10 +236,10 @@ export function DashboardView() {
   const openTasks = tasks.filter((task) => task.status !== "done" && task.status !== "archived");
   const activeSubjects = subjects.filter((subject) => ["active", "review", "exam-ready"].includes(subject.status));
   const nextTask = urgent[0];
-  const preferences = selectPreferences(store);
+  const prefs = selectPreferences({ preferences });
   // 0 o mancante (dati vecchi, agente): niente percentuale né "su 0 h".
-  const weeklyTarget = weeklyTargetOf(preferences.weeklyTargetMinutes);
-  const displayName = preferences.displayName.trim();
+  const weeklyTarget = weeklyTargetOf(prefs.weeklyTargetMinutes);
+  const displayName = prefs.displayName.trim();
   const welcomeName = displayName ? displayName.split(/[ @]/).filter(Boolean)[0] : "";
   const recentAttachments = [...attachments].sort((a, b) => b.addedAt.localeCompare(a.addedAt)).slice(0, 4);
   // Come in Studio: gli argomenti di materie superate o archiviate non sono da ripassare.
@@ -227,9 +247,9 @@ export function DashboardView() {
   const barb = useBarbLookup(activeSubjects.length > 0);
   // Compleanni e anniversari dei prossimi dodici mesi: la prossima volta di ciascuno, al massimo tre.
   const occasions = nextOccurrences(events, now).slice(0, 3);
-  const theme = themeTone(store.settings.themeMode);
+  const theme = themeTone(themeMode);
   // Come nel calendario: colori per tipologia scelti dall'utente e colore messo a mano.
-  const typeOverrides = sanitizeTypeColorOverrides((preferences as { eventTypeColors?: unknown }).eventTypeColors);
+  const typeOverrides = sanitizeTypeColorOverrides((prefs as { eventTypeColors?: unknown }).eventTypeColors);
 
   // Esami segnati solo nel calendario: si propongono quando l'elenco degli esami è vuoto.
   const hasNextExams = nextExams.length > 0;
@@ -317,8 +337,8 @@ export function DashboardView() {
 
       {guideVisible ? (
         <GettingStarted
-          showBarb={preferences.showBarb}
-          degree={currentDegree(preferences.degreeProgram)}
+          showBarb={prefs.showBarb}
+          degree={currentDegree(prefs.degreeProgram)}
           onDegree={(id) => void updatePreferences(degreePatch(id))}
           done={guideDone}
           onGo={setActiveView}
@@ -363,7 +383,10 @@ export function DashboardView() {
               <PanelHeader title="Oggi" action={HOME_TEXT.openCalendar} onAction={() => setActiveView("calendar")} />
               {today.length || todayTasks.length || reviewsDue.length ? (
                 <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
-                  {today.map((event) => (
+                  {today.map((event) => {
+                    const endDate = parseISO(event.end);
+                    const past = isValid(endDate) && endDate < now;
+                    return (
                     <li key={event.occurrenceKey}>
                       {/* Già finito: ora e titolo attenuati col colore (non con l'opacità, sotto il contrasto AA). */}
                       <button type="button" onClick={() => openEvent(event.id)} className={ROW}>
@@ -372,11 +395,11 @@ export function DashboardView() {
                             —
                           </span>
                         ) : (
-                          <span className={`w-11 shrink-0 text-xs font-black tabular-nums ${parseISO(event.end) < now ? "text-[var(--muted)]" : ""}`}>{timeLabel(event.start)}</span>
+                          <span className={`w-11 shrink-0 text-xs font-black tabular-nums ${past ? "text-[var(--muted)]" : ""}`}>{timeLabel(event.start)}</span>
                         )}
                         <span className="h-8 w-1 shrink-0 rounded-full" style={{ background: safeCssColor(event.color) || subjectColor(subjects, event.subjectId) }} />
                         <span className="min-w-0 flex-1">
-                          <span className={`one-line-safe block text-sm font-extrabold ${parseISO(event.end) < now ? "text-[var(--muted)]" : ""}`}>{event.title}</span>
+                          <span className={`one-line-safe block text-sm font-extrabold ${past ? "text-[var(--muted)]" : ""}`}>{event.title}</span>
                           <span className="one-line-safe block text-xs font-bold text-[var(--muted)]">
                             {isAllDayEvent(event) ? ALL_DAY_LABEL : `${timeLabel(event.start)}–${timeLabel(event.end)}`} ·{" "}
                             {event.subjectId ? subjectName(subjects, event.subjectId) : EVENT_CATEGORY_LABEL[event.category]}
@@ -385,7 +408,8 @@ export function DashboardView() {
                         <RowChevron />
                       </button>
                     </li>
-                  ))}
+                    );
+                  })}
                   {todayTasks.map((task) => (
                     <li key={task.id} className="flex min-w-0 items-center gap-1 rounded-[16px] px-2">
                       <button

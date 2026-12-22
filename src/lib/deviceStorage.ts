@@ -21,7 +21,9 @@ export const PROFILE_STORAGE_KEYS = [
   // Sincronizzazione opzionale Google Calendar (token e stato locale di questo dispositivo).
   "studyos-gcal-v1",
   "studyos-gcal-pending",
-  "studyos-gcal-pkce"
+  "studyos-gcal-pkce",
+  // Proprietario del timer cloud di questo dispositivo.
+  "studyos-timer-cloud-user"
 ] as const;
 
 // Restano l'email in attesa di conferma e gli inviti (gruppo, condivisione) aperti prima di accedere:

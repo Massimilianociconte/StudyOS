@@ -97,9 +97,10 @@ test("connettore remoto: indirizzo per account e resource OAuth", () => {
 test("connettore remoto: consenso solo a Camilla, token legato al suo indirizzo e al permesso cloud", async () => {
   const runner = fakeRunner();
   const hub = makeHub(runner);
-  const token = await pair(hub);
+  const maxToken = await pair(hub);
+  const camillaToken = await pair(hub);
   // Entrambi i browser si presentano all'hub.
-  await Promise.all([bridge(hub, "/bridge/poll", { token, browser: MAX }), bridge(hub, "/bridge/poll", { token, browser: CAMILLA })]);
+  await Promise.all([bridge(hub, "/bridge/poll", { token: maxToken, browser: MAX }), bridge(hub, "/bridge/poll", { token: camillaToken, browser: CAMILLA })]);
 
   const camillaUrl = `${origin}/u/camilla-rossi/mcp`;
   const unauthorized = await rpc(hub, "/u/camilla-rossi/mcp", "", "tools/list");
@@ -116,8 +117,8 @@ test("connettore remoto: consenso solo a Camilla, token legato al suo indirizzo 
 
   // Il browser di Massimiliano non riceve la richiesta, quello di Camilla sì.
   const [maxJob, camillaJob] = await Promise.all([
-    bridge(hub, "/bridge/poll", { token, browser: MAX }),
-    bridge(hub, "/bridge/poll", { token, browser: CAMILLA })
+    bridge(hub, "/bridge/poll", { token: maxToken, browser: MAX }),
+    bridge(hub, "/bridge/poll", { token: camillaToken, browser: CAMILLA })
   ]);
   assert.equal(maxJob.json.type, "idle");
   assert.equal(camillaJob.json.type, "consent");
@@ -125,12 +126,17 @@ test("connettore remoto: consenso solo a Camilla, token legato al suo indirizzo 
   assert.equal(camillaJob.json.accountName, "Camilla Rossi");
   const { requestId } = camillaJob.json;
 
-  const noGrant = await bridge(hub, "/oauth/decide", { token, requestId, approve: true, scopes: ["studyos:read", "studyos:write"] });
+  // Massimiliano non può decidere il consenso remoto di Camilla.
+  const crossAccount = await bridge(hub, "/oauth/decide", {
+    token: maxToken, requestId, approve: true, scopes: ["studyos:read"], cloud: { secret: SECRET, timeZone: "Europe/Rome" }
+  });
+  assert.equal(crossAccount.status, 403);
+  const noGrant = await bridge(hub, "/oauth/decide", { token: camillaToken, requestId, approve: true, scopes: ["studyos:read", "studyos:write"] });
   assert.equal(noGrant.status, 400);
-  const badZone = await bridge(hub, "/oauth/decide", { token, requestId, approve: true, scopes: ["studyos:read"], cloud: { secret: SECRET, timeZone: "Marte/Base" } });
+  const badZone = await bridge(hub, "/oauth/decide", { token: camillaToken, requestId, approve: true, scopes: ["studyos:read"], cloud: { secret: SECRET, timeZone: "Marte/Base" } });
   assert.equal(badZone.status, 400);
   const decided = await bridge(hub, "/oauth/decide", {
-    token, requestId, approve: true, scopes: ["studyos:read", "studyos:write"], cloud: { secret: SECRET, timeZone: "Europe/Rome" }
+    token: camillaToken, requestId, approve: true, scopes: ["studyos:read", "studyos:write"], cloud: { secret: SECRET, timeZone: "Europe/Rome" }
   });
   assert.equal(decided.status, 200);
 

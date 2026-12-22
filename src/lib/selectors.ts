@@ -7,6 +7,7 @@ import {
   isAfter,
   isBefore,
   isSameDay,
+  isValid,
   parseISO,
   startOfDay,
   startOfWeek
@@ -64,17 +65,20 @@ export const allDayRange = (day: Date) => {
   return { start: start.toISOString(), end: addDays(start, 1).toISOString() };
 };
 
-/** Eventi di oggi, incluse le occorrenze delle serie ripetute. */
-export const todayEvents = (events: CalendarEvent[]) =>
-  expandEvents(events, startOfDay(new Date()), addDays(startOfDay(new Date()), 1)).filter((event) =>
-    isSameDay(parseISO(event.start), new Date())
-  );
+/** Eventi di oggi, incluse le occorrenze delle serie ripetute e quelli su più giorni o a cavallo di mezzanotte. */
+export const todayEvents = (events: CalendarEvent[], now: Date = new Date()) =>
+  expandEvents(events, startOfDay(now), addDays(startOfDay(now), 1));
 
 /** Prossimi eventi da oggi (occorrenze ripetute comprese, orizzonte 120 giorni). */
-export const upcomingEvents = (events: CalendarEvent[], count = 6) =>
-  expandEvents(events, startOfDay(new Date()), addDays(startOfDay(new Date()), 120))
-    .filter((event) => isAfter(parseISO(event.start), new Date()) || isSameDay(parseISO(event.start), new Date()))
+export const upcomingEvents = (events: CalendarEvent[], count = 6, now: Date = new Date()) => {
+  const from = startOfDay(now);
+  return expandEvents(events, from, addDays(from, 120))
+    .filter((event) => {
+      const start = parseISO(event.start);
+      return isValid(start) && (isAfter(start, now) || isSameDay(start, now));
+    })
     .slice(0, count);
+};
 
 /**
  * Prossime ricorrenze (compleanni, anniversari…: eventi con `occasion`) da oggi a `days` giorni,
@@ -108,6 +112,7 @@ export const nextOccurrences = (events: CalendarEvent[], now: Date = new Date(),
 export const urgentTasks = (tasks: Task[], count = 5, now: Date = new Date()) => {
   const deadline = (dueDate: string) => {
     const days = daysUntil(dueDate, now);
+    if (!Number.isFinite(days)) return 0;
     return days < 0 ? 10 + Math.min(-days, 10) : Math.max(0, 10 - days);
   };
   const score = (task: Task) => {
@@ -124,9 +129,9 @@ export const urgentTasks = (tasks: Task[], count = 5, now: Date = new Date()) =>
     .map((entry) => entry.task);
 };
 
-export const upcomingExams = (exams: Exam[], count = 4) =>
+export const upcomingExams = (exams: Exam[], count = 4, now: Date = new Date()) =>
   exams
-    .filter((exam) => exam.status !== "done" && !isBefore(parseISO(exam.date), startOfDay(new Date())))
+    .filter((exam) => !exam.archived && exam.status !== "done" && !isBefore(parseISO(exam.date), startOfDay(now)))
     .sort((a, b) => parseISO(a.date).getTime() - parseISO(b.date).getTime())
     .slice(0, count);
 
@@ -146,11 +151,12 @@ export const studyMinutesThisWeek = (sessions: StudySession[]) => {
  * ieri: la mattina, prima della prima sessione, lo streak non deve azzerarsi.
  */
 export const studyStreak = (sessions: StudySession[], now: Date = new Date()) => {
-  const days = new Set(
-    sessions
-      .filter((session) => session.status === "completed" && session.actualMinutes > 0)
-      .map((session) => format(parseISO(session.start), "yyyy-MM-dd"))
-  );
+  const days = new Set<string>();
+  for (const session of sessions) {
+    if (session.status !== "completed" || session.actualMinutes <= 0) continue;
+    const parsed = parseISO(session.start);
+    if (isValid(parsed)) days.add(format(parsed, "yyyy-MM-dd"));
+  }
 
   let streak = 0;
   let cursor = startOfDay(now);
@@ -163,8 +169,9 @@ export const studyStreak = (sessions: StudySession[], now: Date = new Date()) =>
 };
 
 export const completionRate = (tasks: Task[]) => {
-  if (tasks.length === 0) return 0;
-  return Math.round((tasks.filter((task) => task.status === "done").length / tasks.length) * 100);
+  const active = tasks.filter((task) => task.status !== "archived");
+  if (active.length === 0) return 0;
+  return Math.round((active.filter((task) => task.status === "done").length / active.length) * 100);
 };
 
 /** Colore della riga "Senza materia" nei grafici (grigio neutro, uguale nei due temi). */

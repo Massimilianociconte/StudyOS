@@ -1,5 +1,6 @@
 import { parseLocalDateTime } from "../lib/dates";
 import { useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { format, parseISO, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
 import type { Exam, Subject } from "../types";
@@ -50,7 +51,14 @@ export function GradeDrawer({
   onClose: () => void;
   onSaved: (message: string, outcome: ExamOutcome) => void;
 }) {
-  const { addExam, updateExam, deleteExam, addSubject } = useStudyStore();
+  const { addExam, updateExam, deleteExam, addSubject } = useStudyStore(
+    useShallow((state) => ({
+      addExam: state.addExam,
+      updateExam: state.updateExam,
+      deleteExam: state.deleteExam,
+      addSubject: state.addSubject
+    }))
+  );
   const passedSubjects = new Set(
     exams.filter((item) => item.status === "done" && (item.passFail || isValidGrade(item.grade)) && item.id !== exam?.id).map((item) => item.subjectId)
   );

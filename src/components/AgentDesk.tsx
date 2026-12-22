@@ -131,7 +131,7 @@ export function AgentDock() {
       </span>
       {visible ? (
         <div
-          className="fixed left-3 z-[70] w-[min(24rem,calc(100vw-7.75rem))] bottom-[calc(6.75rem+env(safe-area-inset-bottom))] sm:bottom-6 sm:left-auto sm:right-6 sm:w-[min(26rem,calc(100vw-2rem))]"
+          className="fixed left-3 z-[70] w-[min(24rem,calc(100vw-5.5rem))] bottom-[calc(6.75rem+env(safe-area-inset-bottom))] sm:bottom-6 sm:left-auto sm:right-6 sm:w-[min(26rem,calc(100vw-2rem))]"
         >
           {pending ? (
             <section role="dialog" aria-labelledby="agent-call-title" className="soft-panel border border-[var(--border)] p-4 shadow-soft">
@@ -313,6 +313,7 @@ export function AgentSettings() {
   const localPage = isLocalPage(window.location.origin);
   const published = window.location.hostname === "massimilianociconte.github.io";
   const hostedHub = published ? normalizePublicHub(import.meta.env.VITE_AGENT_HUB_ORIGIN ?? "") : null;
+  const sharedHub = !localPage && Boolean(hostedHub);
   const status = agentDeskStatus({ paired: link.paired, hub: link.hub, attempted: link.attempted });
   const pairReady = localPage
     ? code.replace(/[^A-Za-z0-9]/g, "").length === 8
@@ -451,7 +452,7 @@ export function AgentSettings() {
       <details className="rounded-[20px] bg-[var(--surface-soft)] px-3 open:pb-3">
         <summary className="min-h-11 cursor-pointer py-3 text-sm font-black text-[var(--text)]">
           {AGENT_DESK_TEXT.advanced}
-          <span className="mt-0.5 block text-xs font-bold text-[var(--muted)]">{AGENT_DESK_TEXT.advancedHint}</span>
+          <span className="mt-0.5 block text-xs font-bold text-[var(--muted)]">{sharedHub ? AGENT_DESK_TEXT.advancedHintPublic : AGENT_DESK_TEXT.advancedHint}</span>
         </summary>
         <div className="grid grid-cols-1 gap-4">
           <div>
@@ -494,7 +495,9 @@ export function AgentSettings() {
             {accountName ? <p className={MUTED}>{agentAccountLabels.named(accountName)}</p> : null}
             <p className={MUTED}>{agentAccountLabels.help(localPage)}</p>
             {link.paired ? (
-              confirmAll ? (
+              sharedHub ? (
+                <p className={`mt-1 ${MUTED}`}>{AGENT_DESK_TEXT.revokeAllPublicHint}</p>
+              ) : confirmAll ? (
                 <ConfirmWithError
                   text={AGENT_DESK_TEXT.revokeAllConfirm}
                   confirmLabel={AGENT_DESK_TEXT.revokeAllConfirmLabel}

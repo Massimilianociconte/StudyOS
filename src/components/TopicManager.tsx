@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { differenceInCalendarDays, format, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
 import type { StudyTopic, Subject } from "../types";
@@ -44,7 +45,14 @@ export function TopicManager({
   onFilterChange?: (subjectId: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { topics, addTopics, updateTopic, deleteTopic } = useStudyStore();
+  const { topics, addTopics, updateTopic, deleteTopic } = useStudyStore(
+    useShallow((state) => ({
+      topics: state.topics,
+      addTopics: state.addTopics,
+      updateTopic: state.updateTopic,
+      deleteTopic: state.deleteTopic
+    }))
+  );
   const [ownFilter, setOwnFilter] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);

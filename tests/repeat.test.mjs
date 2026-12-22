@@ -799,7 +799,7 @@ test("nextOccurrences: ricorrenze entro un anno (anche a 5 mesi), una per serie,
     const skipped = planDelete([wedding], "nozze", "2026-11-20", "this", { now: NOW }).puts[0];
     assert.deepEqual(nextOccurrences([birthday, wedding, skipped], now).map((item) => item.id), ["anna"]);
     assert.deepEqual(nextOccurrences([birthday], now, 30), []);
-    assert.equal(upcomingEvents([birthday], 6).length, 0, "120 giorni non bastano: per questo nextOccurrences");
+    assert.equal(upcomingEvents([birthday], 6, now).length, 0, "120 giorni non bastano: per questo nextOccurrences");
   });
 });
 

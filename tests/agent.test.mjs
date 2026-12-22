@@ -383,7 +383,7 @@ test("OAuth: PKCE, redirect, audience, code usa e getta, refresh ruotato", async
     resource: canonical
   }));
   assert.equal(refreshed.ok, true);
-  // Rinnovo ripetuto entro 60 s (due richieste insieme, una risposta persa): una coppia nuova, non un errore.
+  // Rinnovo ripetuto entro 60 s (due richieste insieme, una risposta persa): riusa la stessa coppia sostitutiva.
   const retried = await oauth.exchange(new URLSearchParams({
     grant_type: "refresh_token",
     client_id: created.client.clientId,
@@ -391,8 +391,17 @@ test("OAuth: PKCE, redirect, audience, code usa e getta, refresh ruotato", async
     resource: canonical
   }));
   assert.equal(retried.ok, true);
-  assert.notEqual(retried.body.refresh_token, refreshed.body.refresh_token);
-  // Passati i 60 s il vecchio refresh non vale più.
+  assert.equal(retried.body.refresh_token, refreshed.body.refresh_token);
+  assert.equal(retried.body.access_token, refreshed.body.access_token);
+  // Il rinnovo normale del nuovo token funziona ancora prima del riuso fuori finestra.
+  const again = await oauth.exchange(new URLSearchParams({
+    grant_type: "refresh_token",
+    client_id: created.client.clientId,
+    refresh_token: refreshed.body.refresh_token,
+    resource: canonical
+  }));
+  assert.equal(again.ok, true);
+  // Passati i 60 s il riuso del vecchio refresh revoca l'intera famiglia.
   const reused = await oauth.exchange(new URLSearchParams({
     grant_type: "refresh_token",
     client_id: created.client.clientId,
@@ -401,21 +410,38 @@ test("OAuth: PKCE, redirect, audience, code usa e getta, refresh ruotato", async
   }), now + 61_000);
   assert.equal(reused.ok, false);
   assert.equal(reused.error, "invalid_grant");
-  const again = await oauth.exchange(new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: created.client.clientId,
-    refresh_token: refreshed.body.refresh_token,
-    resource: canonical
-  }));
-  assert.equal(again.ok, true);
+  assert.equal(reused.revokedFamily, true);
+  assert.equal(await oauth.authenticate(again.body.access_token, now + 61_000), null);
   const dumped = JSON.stringify(oauth.dump());
   assert.equal(dumped.includes(token.body.access_token), false);
   assert.equal(dumped.includes(again.body.refresh_token), false);
-  const authed = await oauth.authenticate(again.body.access_token);
+  // Nuova concessione indipendente funziona ancora.
+  const freshReq = oauth.beginAuthorization(new URLSearchParams({
+    client_id: created.client.clientId,
+    redirect_uri: "https://chatgpt.com/connector/oauth/callback",
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    scope: "studyos:read studyos:write",
+    resource: canonical
+  }));
+  assert.equal(freshReq.ok, true);
+  const freshDec = oauth.decide(freshReq.requestId, true, ["studyos:read", "studyos:write"]);
+  assert.equal(freshDec.ok, true);
+  const freshTok = await oauth.exchange(new URLSearchParams({
+    grant_type: "authorization_code",
+    client_id: created.client.clientId,
+    code: new URL(freshDec.redirectTo).searchParams.get("code"),
+    redirect_uri: "https://chatgpt.com/connector/oauth/callback",
+    code_verifier: verifier,
+    resource: canonical
+  }));
+  assert.equal(freshTok.ok, true);
+  const authed = await oauth.authenticate(freshTok.body.access_token);
   assert.equal(authed?.name.startsWith("ChatGPT"), true);
   assert.deepEqual(authed.scopes, ["studyos:read", "studyos:write"]);
   oauth.revokeAll();
-  assert.equal(await oauth.authenticate(again.body.access_token), null);
+  assert.equal(await oauth.authenticate(freshTok.body.access_token), null);
   void now;
 });
 

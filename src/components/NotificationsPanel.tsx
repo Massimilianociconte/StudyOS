@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { format, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
+import { useShallow } from "zustand/react/shallow";
 import type { AppNotification } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
 import { writeUiState } from "../lib/uiState";
@@ -31,17 +33,35 @@ export const formatNotificationTime = (iso: string) => {
  * eliminazione. Lo stato vive nelle entità sincronizzate (stesso su ogni dispositivo).
  */
 export function NotificationsPanel({ onClose }: { onClose: () => void }) {
-  const { notifications, markNotificationRead, markAllNotificationsRead, deleteNotification, setActiveView } = useStudyStore();
+  const { notifications, markNotificationRead, markAllNotificationsRead, deleteNotification, setActiveView } = useStudyStore(
+    useShallow((state) => ({
+      notifications: state.notifications,
+      markNotificationRead: state.markNotificationRead,
+      markAllNotificationsRead: state.markAllNotificationsRead,
+      deleteNotification: state.deleteNotification,
+      setActiveView: state.setActiveView
+    }))
+  );
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
   const visible = [...notifications].filter((item) => !item.archived).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const unread = visible.filter((item) => !item.readAt).length;
 
   const openLinked = async (item: AppNotification) => {
-    if (!item.readAt) await markNotificationRead(item.id);
-    // Gruppo da aprire, scheda di Condivisione, giorno del promemoria: chiavi scritte prima del cambio di sezione.
-    const jump = notificationJump(item);
-    for (const [key, value, scope] of jump.writes) writeUiState(key, value, scope);
-    if (jump.view) setActiveView(jump.view);
-    onClose();
+    if (openingId) return;
+    setOpeningId(item.id);
+    setActionError("");
+    try {
+      if (!item.readAt) await markNotificationRead(item.id);
+      const jump = notificationJump(item);
+      for (const [key, value, scope] of jump.writes) writeUiState(key, value, scope);
+      if (jump.view) setActiveView(jump.view);
+      onClose();
+    } catch {
+      setActionError("Impossibile aprire la notifica in questo momento. Riprova.");
+    } finally {
+      setOpeningId(null);
+    }
   };
 
   return (
@@ -62,6 +82,11 @@ export function NotificationsPanel({ onClose }: { onClose: () => void }) {
       }
     >
       <StandaloneReminders />
+      {actionError ? (
+        <p role="alert" className="mb-3 rounded-[14px] border border-[var(--danger-border)] bg-[var(--danger-bg)] p-2.5 text-xs font-bold text-[var(--danger-text)]">
+          {actionError}
+        </p>
+      ) : null}
       {visible.length === 0 ? (
         <EmptyState icon="Bell" title={NOTIFICATIONS_TEXT.emptyTitle} body={NOTIFICATIONS_TEXT.emptyBody} />
       ) : (

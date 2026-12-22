@@ -365,13 +365,16 @@ const cleanupObjects = async (uid: string, check: () => void) => {
 const runPendingErase = async (uid: string) => {
   const requestedAt = await getMeta<string>(fileEraseKey(uid));
   if (!requestedAt) return;
+  assertSameUser(uid);
   const keep = new Set(useStudyStore.getState().attachments.map((item) => item.id));
   const limit = Date.parse(requestedAt);
   const objects = await listFolder(uid);
+  assertSameUser(uid);
   const doomed = objects
     .filter((item) => !keep.has(item.name) && (!item.created_at || !Number.isFinite(limit) || Date.parse(item.created_at) <= limit + 60_000))
     .map((item) => `${uid}/${item.name}`);
   if (doomed.length) await removeObjects(doomed);
+  assertSameUser(uid);
   await deleteMeta(fileEraseKey(uid));
 };
 
@@ -553,9 +556,13 @@ export const openMaterialFile = async (material: Attachment, options: { cache?: 
   // In cache solo se i dati di qui sono di questo account (altrimenti resterebbe una copia senza materiale).
   if (options.cache !== false && localFilesAvailable() && (await boundTo(uid))) {
     const guard = localResetGuard();
-    await saveLocalFile(material.id, await blob.arrayBuffer(), { type, pending: false, uploadedFor: uid })
-      .then(() => trimLocalCache())
-      .catch(() => undefined);
+    try {
+      const buffer = await blob.arrayBuffer();
+      await saveLocalFile(material.id, buffer, { type, pending: false, uploadedFor: uid });
+      await trimLocalCache();
+    } catch {
+      // Errore nella cache locale: il blob scaricato resta comunque utilizzabile.
+    }
     // Segno corretto solo dopo il primo pull (M1) e se il dispositivo non è stato svuotato intanto.
     if (elsewhere && currentUid() === uid && pulledFor(uid)) {
       try {
@@ -612,13 +619,28 @@ export const eraseAccountFiles = async (): Promise<boolean> => {
   const uid = currentUid();
   if (!uid || !localFilesAvailable()) return false;
   await requestAccountFilesErase(uid);
-  try {
-    await runPendingErase(uid);
-    return true;
-  } catch {
-    schedule(60_000);
-    return false;
+  while (running) {
+    await running.catch(() => undefined);
   }
+  let ok = false;
+  const work = (async () => {
+    try {
+      assertSameUser(uid);
+      await runPendingErase(uid);
+      ok = true;
+    } catch {
+      schedule(60_000);
+    } finally {
+      running = null;
+      if (rerun) {
+        rerun = false;
+        schedule(500);
+      }
+    }
+  })();
+  running = work;
+  await work;
+  return ok;
 };
 
 /**

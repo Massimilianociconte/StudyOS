@@ -14,7 +14,7 @@
 import type { Exam, StudyTopic, Subject, Task } from "../types";
 
 type TaskLike = Pick<Task, "subjectId" | "status"> & { subtasks?: ReadonlyArray<Pick<Task["subtasks"][number], "done">>; progressWeight?: number };
-type ExamLike = Pick<Exam, "subjectId" | "status" | "date" | "preparation"> & { tags?: readonly string[] };
+type ExamLike = Pick<Exam, "subjectId" | "status" | "date" | "preparation"> & { archived?: boolean; tags?: readonly string[] };
 
 /** Prefisso dell'etichetta «data da decidere» (src/lib/examOutcome.ts), qui senza importarlo. */
 const DATE_TO_DECIDE_TAG = "data-da-decidere:";
@@ -95,7 +95,7 @@ const dateToDecide = (exam: ExamLike) => (exam.tags ?? []).includes(`${DATE_TO_D
 /** Esami non sostenuti della materia: quelli ancora davanti (oggi compreso) e quelli già passati senza esito. */
 const undoneExams = <E extends ExamLike>(subjectId: string, exams: readonly E[], now: Date) => {
   const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const open = exams.filter((item) => item.subjectId === subjectId && item.status !== "done").sort((a, b) => a.date.localeCompare(b.date));
+  const open = exams.filter((item) => !item.archived && item.subjectId === subjectId && item.status !== "done").sort((a, b) => a.date.localeCompare(b.date));
   const ahead = open.filter((item) => civilDay(item.date) >= day || dateToDecide(item));
   const past = open.filter((item) => !ahead.includes(item));
   return { ahead, past };

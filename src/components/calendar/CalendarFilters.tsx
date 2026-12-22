@@ -57,7 +57,7 @@ export function CalendarFilterRow({
       ? CALENDAR_PICKER_TEXT.summaryOne(chosen[0].name)
       : CALENDAR_PICKER_TEXT.summaryMany(chosen.length, options.length);
   return (
-    <div className={`flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden ${className}`}>
+    <div className={`no-scrollbar flex min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto empty:hidden sm:flex-wrap sm:overflow-visible ${className}`}>
       {options.length ? (
         <button
           type="button"

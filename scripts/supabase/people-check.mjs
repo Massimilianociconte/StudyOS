@@ -169,14 +169,14 @@ const find = (who, query, ip = who.ip) => who.client.rpc("find_person", { p_quer
 const handleFree = (who, handle) => who.client.rpc("is_handle_available", { p_handle: handle }).setHeader("cf-connecting-ip", who.ip);
 const saveProfile = (who, patch) => who.client.from("studyos_profiles").upsert({ user_id: who.id, ...patch }, { onConflict: "user_id" });
 const pushKeys = () => ({ p256dh: randomBytes(65).toString("base64url"), auth: randomBytes(16).toString("base64url") });
-const subscribe = async (who, endpoint = `https://push.example.test/${who.label}-${run}-${randomBytes(4).toString("hex")}`) => {
+const subscribe = async (who, endpoint = `https://fcm.googleapis.com/fcm/send/${who.label}-${run}-${randomBytes(4).toString("hex")}`) => {
   const { error } = await who.client.from("studyos_push_subscriptions").upsert({ endpoint, ...pushKeys() }, { onConflict: "endpoint" });
   if (!error) owners.set(endpoint, who.label);
   return { endpoint, error };
 };
 // Come enablePush con la password dell'app accesa (push.ts: `private: true`).
 const subscribePrivate = async (who) => {
-  const endpoint = `https://push.example.test/${who.label}-private-${run}-${randomBytes(4).toString("hex")}`;
+  const endpoint = `https://fcm.googleapis.com/fcm/send/${who.label}-private-${run}-${randomBytes(4).toString("hex")}`;
   const { error } = await who.client.from("studyos_push_subscriptions").upsert({ endpoint, ...pushKeys(), private: true }, { onConflict: "endpoint" });
   if (!error) {
     owners.set(endpoint, who.label);
@@ -535,15 +535,18 @@ const main = async () => {
   check("Bob accetta l'invito migrato senza token", !migratedAccept.error, migratedAccept.error?.message);
 
   const erin = await account("erin", "198.51.100.6", erinEmail);
-  // Come la prima versione della migrazione (senza la data): legame verso chi si è registrato dopo.
+  // Come la prima versione della migrazione (senza la data): legame verso chi si è registrato dopo,
+  // quando l'indirizzo non era ancora stato svuotato e l'invito era ancora valido.
   // L'invito di gruppo di Erin non c'è più: lo si riscrive già legato, come lo lasciava quella versione.
   const oldBindGroup = legacyGroup("erin_oldbind", erinEmail);
   sql(`update public.studyos_group_invites set recipient_user_id = ${lit(erin.id)}, code = '' where id = ${lit(oldBindGroup)}`);
-  sql(`update public.studyos_share_invites set recipient_user_id = ${lit(erin.id)} where id = ${lit(shareForErin)}`);
+  sql(`update public.studyos_share_invites set recipient_user_id = ${lit(erin.id)}, recipient_email = ${lit(erinEmail)}, expires_at = now() + interval '14 days' where id = ${lit(shareForErin)}`);
   runPeopleSql();
   check("Rieseguire people.sql scioglie il legame vecchio (l'invito di gruppo, ormai slegato, sparisce)",
     groupInviteRows(oldBindGroup) === "0" && boundTo("studyos_share_invites", shareForErin) === "-",
     `${groupInviteRows(oldBindGroup)} righe, condivisione ${boundTo("studyos_share_invites", shareForErin)}`);
+  check("Dopo la pulizia l'invito di condivisione legacy non porta più l'indirizzo",
+    sql(`select coalesce(recipient_email, '-') from public.studyos_share_invites where id = ${lit(shareForErin)}`) === "-");
   await errorIs("Vecchio invito per email: non si accetta nemmeno con il token",
     erin.client.rpc("accept_share_invite", { p_invite_id: shareForErin, p_token: tokenErin, p_display_name: "Erin", p_reciprocal: [] }),
     "Invito scaduto: chiedine uno nuovo");
@@ -574,9 +577,10 @@ const main = async () => {
   const malloryRows = await ownRows(mallory, "studyos_push_subscriptions", "endpoint");
   check("Ognuno vede solo le proprie iscrizioni", malloryRows.rows.length === 1 && malloryRows.rows[0].endpoint === mallorySubscription.endpoint,
     malloryRows.error ?? `${malloryRows.rows.length} righe`);
-  await rejects("Endpoint non https rifiutato", mallory.client.from("studyos_push_subscriptions").insert({ endpoint: "http://push.example.test/x", ...pushKeys() }));
+  await rejects("Endpoint non https rifiutato", mallory.client.from("studyos_push_subscriptions").insert({ endpoint: "http://fcm.googleapis.com/fcm/send/x", ...pushKeys() }));
+  await rejects("Endpoint https non consentito rifiutato (SSRF)", mallory.client.from("studyos_push_subscriptions").insert({ endpoint: "https://evil.example.test/x", ...pushKeys() }));
   await errorIs("push_gone con un segreto sbagliato", anon.rpc("push_gone", { p_secret: "sbagliato", p_endpoints: [mallorySubscription.endpoint] }), "Non autorizzato");
-  const gone = await anon.rpc("push_gone", { p_secret: secret, p_endpoints: [mallorySubscription.endpoint, "https://push.example.test/inesistente"] });
+  const gone = await anon.rpc("push_gone", { p_secret: secret, p_endpoints: [mallorySubscription.endpoint, "https://fcm.googleapis.com/fcm/send/inesistente"] });
   const malloryAfter = await ownRows(mallory, "studyos_push_subscriptions", "endpoint");
   check("push_gone con il segreto giusto (chiave publishable) cancella l'iscrizione", gone.data === 1 && malloryAfter.rows.length === 0,
     gone.error?.message ?? `${gone.data} cancellate`);

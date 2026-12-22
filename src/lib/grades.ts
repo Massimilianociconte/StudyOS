@@ -39,8 +39,17 @@ export const recordedSubjectIds = (exams: readonly Exam[]): Set<string> => new S
 /** «Sostenuto» con «Non ancora registrato»: superato, ma il voto manca. */
 export const isDoneWithoutGrade = (exam: Exam) => !exam.archived && exam.status === "done" && !exam.passFail && !isValidGrade(exam.grade);
 
+const dateMs = (value: string) => {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+};
+
+const byDateAsc = (a: { date: string }, b: { date: string }) => dateMs(a.date) - dateMs(b.date);
+
+const byDateDesc = (a: { date: string }, b: { date: string }) => dateMs(b.date) - dateMs(a.date);
+
 /** Prima il più recente (data, poi ultima modifica). */
-const latestFirst = (a: Exam, b: Exam) => b.date.localeCompare(a.date) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+const latestFirst = (a: Exam, b: Exam) => byDateDesc(a, b) || dateMs(b.updatedAt ?? "") - dateMs(a.updatedAt ?? "") || b.date.localeCompare(a.date);
 
 /**
  * Esami superati registrati nel libretto, dal più recente. Una sola riga per materia: se (dati di
@@ -64,7 +73,7 @@ export const librettoEntries = (exams: Exam[], subjects: Subject[]): LibrettoEnt
         passFail: Boolean(exam.passFail)
       };
     })
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort(byDateDesc);
 };
 
 /**
@@ -76,7 +85,7 @@ export const examToRecord = (exams: Exam[], subjectId: string): Exam | undefined
   const mine = exams.filter((exam) => exam.subjectId === subjectId && !exam.archived);
   const withoutGrade = mine.filter(isDoneWithoutGrade).sort(latestFirst)[0];
   if (withoutGrade) return withoutGrade;
-  return mine.filter((exam) => exam.status !== "done").sort((a, b) => a.date.localeCompare(b.date))[0];
+  return mine.filter((exam) => exam.status !== "done").sort(byDateAsc)[0];
 };
 
 /** Esami superati senza voto, uno per materia e solo per materie che nel libretto non ci sono già. */
@@ -122,7 +131,7 @@ export const projectedStats = (entries: LibrettoEntry[], exams: Exam[], subjects
   const next = new Map<string, Exam>();
   const open = exams
     .filter((exam) => !exam.archived && exam.status !== "done" && !done.has(exam.subjectId) && isValidGrade(Math.min(MAX_GRADE, exam.targetGrade)))
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort(byDateAsc);
   for (const exam of open) if (!next.has(exam.subjectId)) next.set(exam.subjectId, exam);
   const planned = [...next.values()].map((exam) => ({ cfu: Math.max(0, byId.get(exam.subjectId)?.cfu ?? 0), grade: Math.min(MAX_GRADE, exam.targetGrade), passFail: false }));
   if (!planned.length) return null;

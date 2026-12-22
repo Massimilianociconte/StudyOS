@@ -55,7 +55,7 @@ insert into public.studyos_groups (id, name, owner_id, owner_display_name, invit
 insert into public.studyos_group_members (group_id, user_id, display_name, role) values
   ('gp-push', :'olga', 'Olga', 'owner'), ('gp-push', :'ada', 'Ada', 'admin');
 insert into public.studyos_push_subscriptions (user_id, endpoint, p256dh, auth, private)
-select u.id::uuid, 'https://push.esempio.test/' || u.label || case when p then '-priv' else '-pub' end,
+select u.id::uuid, 'https://fcm.googleapis.com/fcm/send/' || u.label || case when p then '-priv' else '-pub' end,
   repeat('A', 87), repeat('B', 22), p
 from (values (:'olga', 'olga'), (:'bea', 'bea'), (:'ada', 'ada')) as u (id, label)
 cross join (values (false), (true)) as v (p);
@@ -127,17 +127,17 @@ select set_config('request.jwt.claim.sub', '', true) \g /dev/null
 \set share_tag 'share-invite:' :share_invite
 \set accepted_tag 'share-accepted:' :share_invite
 select pg_temp.pair('M1 invito a un gruppo', :'invite_tag',
-  array['https://push.esempio.test/bea-pub'], array['https://push.esempio.test/bea-priv'],
+  array['https://fcm.googleapis.com/fcm/send/bea-pub'], array['https://fcm.googleapis.com/fcm/send/bea-priv'],
   'Olga ti invita nel gruppo Visite Dr. Rossi');
 select pg_temp.pair('M1 nuovo membro', 'group-join:' || md5('gp-push') || ':' || :'bea',
-  array['https://push.esempio.test/ada-pub', 'https://push.esempio.test/olga-pub'],
-  array['https://push.esempio.test/ada-priv', 'https://push.esempio.test/olga-priv'],
+  array['https://fcm.googleapis.com/fcm/send/ada-pub', 'https://fcm.googleapis.com/fcm/send/olga-pub'],
+  array['https://fcm.googleapis.com/fcm/send/ada-priv', 'https://fcm.googleapis.com/fcm/send/olga-priv'],
   'Bea ora fa parte del gruppo Visite Dr. Rossi');
 select pg_temp.pair('M1 invito a condividere', :'share_tag',
-  array['https://push.esempio.test/bea-pub'], array['https://push.esempio.test/bea-priv'],
+  array['https://fcm.googleapis.com/fcm/send/bea-pub'], array['https://fcm.googleapis.com/fcm/send/bea-priv'],
   'Olga vuole condividere con te: Calendario, Attività');
 select pg_temp.pair('M1 invito accettato', :'accepted_tag',
-  array['https://push.esempio.test/olga-pub'], array['https://push.esempio.test/olga-priv'],
+  array['https://fcm.googleapis.com/fcm/send/olga-pub'], array['https://fcm.googleapis.com/fcm/send/olga-priv'],
   'Bea ha accettato il tuo invito');
 
 -- Permesso cambiato e accesso tolto hanno lo stesso tag: si separano con l'ordine delle richieste.
@@ -156,12 +156,12 @@ select pg_temp.expect('M1 permessi cambiati e accesso tolto: le generiche solo a
     where c.body #>> '{notification,tag}' = :'permission_tag'
       and c.body -> 'notification' = jsonb_build_object('kind', 'permission', 'title', 'StudyOS', 'body', 'Hai una nuova notifica.',
         'url', '?apri=condivisione', 'tag', :'permission_tag')
-      and c.body -> 'subscriptions' @> '[{"endpoint": "https://push.esempio.test/bea-priv"}]'
+      and c.body -> 'subscriptions' @> '[{"endpoint": "https://fcm.googleapis.com/fcm/send/bea-priv"}]'
       and jsonb_array_length(c.body -> 'subscriptions') = 1) = 2);
 select pg_temp.expect('M1 permessi cambiati e accesso tolto: le complete solo al dispositivo senza password',
   (select count(*) from net.captured c
     where c.body #>> '{notification,tag}' = :'permission_tag' and c.body #>> '{notification,title}' <> 'StudyOS'
-      and c.body -> 'subscriptions' @> '[{"endpoint": "https://push.esempio.test/bea-pub"}]'
+      and c.body -> 'subscriptions' @> '[{"endpoint": "https://fcm.googleapis.com/fcm/send/bea-pub"}]'
       and jsonb_array_length(c.body -> 'subscriptions') = 1) = 2);
 select pg_temp.expect('M1 nessun nome nelle richieste con la password dell''app',
   not exists (select 1 from net.captured c
@@ -226,12 +226,12 @@ select pg_temp.expect('B1 solo due avvisi (le due modifiche), ognuno con complet
   (select count(*) from net.captured c where c.body #>> '{notification,tag}' like 'board-edit:%') = 4
   and (select count(distinct c.body #>> '{notification,tag}') from net.captured c) = 2);
 select pg_temp.pair('B1 modifica di Bea: a Olga e Ada', 'board-edit:' || md5(:'bea_rev'),
-  array['https://push.esempio.test/ada-pub', 'https://push.esempio.test/olga-pub'],
-  array['https://push.esempio.test/ada-priv', 'https://push.esempio.test/olga-priv'],
+  array['https://fcm.googleapis.com/fcm/send/ada-pub', 'https://fcm.googleapis.com/fcm/send/olga-pub'],
+  array['https://fcm.googleapis.com/fcm/send/ada-priv', 'https://fcm.googleapis.com/fcm/send/olga-priv'],
   '"Lezioni": modificato il testo.');
 select pg_temp.pair('B1 modifica di Ada: a Olga e Bea', 'board-edit:' || md5(:'ada_rev'),
-  array['https://push.esempio.test/bea-pub', 'https://push.esempio.test/olga-pub'],
-  array['https://push.esempio.test/bea-priv', 'https://push.esempio.test/olga-priv'],
+  array['https://fcm.googleapis.com/fcm/send/bea-pub', 'https://fcm.googleapis.com/fcm/send/olga-pub'],
+  array['https://fcm.googleapis.com/fcm/send/bea-priv', 'https://fcm.googleapis.com/fcm/send/olga-priv'],
   '"Lezioni di giovedì" (prima "Lezioni"): modificato il titolo.');
 select pg_temp.expect('B1 titolo con dove e chi, tipo e url ammessi dal Worker',
   (select count(*) from net.captured c
@@ -261,7 +261,7 @@ select pg_temp.expect('B2 un avviso per modifica, anche oltre il tetto',
 delete from net.captured;
 delete from public.studyos_push_subscriptions;
 insert into public.studyos_push_subscriptions (user_id, endpoint, p256dh, auth, private)
-select u.id::uuid, 'https://push.esempio.test/lotto-' || u.label || '-' || g, repeat('A', 87), repeat('B', 22), u.p
+select u.id::uuid, 'https://fcm.googleapis.com/fcm/send/lotto-' || u.label || '-' || g, repeat('A', 87), repeat('B', 22), u.p
 from (values (:'olga', 'olga', 9, false), (:'bea', 'bea', 8, false), (:'ada', 'ada', 2, true)) as u (id, label, n, p)
 cross join lateral generate_series(1, u.n) as g;
 select public.studyos_push_notify(array[:'olga', :'bea', :'ada', :'olga']::uuid[], 'invite', 'Invito a un gruppo',

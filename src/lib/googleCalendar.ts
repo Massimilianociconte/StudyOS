@@ -104,6 +104,8 @@ export interface PlanGoogleSyncInput {
   defaultCategory?: EventCategory;
   items: readonly GoogleEventItem[];
   fullSync: boolean;
+  /** Su fullSync con `timeMin`, elimina solo gli eventi mancanti con `start >= pruneAfter` (conserva lo storico precedente). */
+  pruneAfter?: string;
   now: string;
   newId: () => string;
 }
@@ -201,10 +203,15 @@ export const parseGoogleRRule = (recurrence: readonly string[] | undefined, zone
     if (freqRaw === "weekly" && tokens.every((t) => isWeekday(t))) {
       rule.byWeekday = tokens as Weekday[];
     } else if (freqRaw === "monthly" && tokens.length === 1) {
-      const m = tokens[0].match(/^(-?1|[2-4])(MO|TU|WE|TH|FR|SA|SU)$/);
+      const m = tokens[0].match(/^([+-]?[1-5])(MO|TU|WE|TH|FR|SA|SU)$/);
       if (m) {
-        const nth = Number(m[1]) as 1 | 2 | 3 | 4 | -1;
-        rule.monthly = { by: "weekday", nth, weekday: m[2] as Weekday };
+        const nth = Number(m[1]);
+        if (nth === -1 || (nth >= 1 && nth <= 4)) {
+          rule.monthly = { by: "weekday", nth: nth as 1 | 2 | 3 | 4 | -1, weekday: m[2] as Weekday };
+        } else {
+          // RFC 5545 valido (es. 5MO, -2FR) ma non ancora rappresentabile in RepeatMonthly: conserva sourceRRule.
+          hasUnsupported = true;
+        }
       } else {
         hasUnsupported = true;
       }
@@ -334,12 +341,40 @@ const ensureGcalTag = (tags: readonly string[] | undefined): string[] => {
   return next;
 };
 
+/** Estrae le date civili escluse (EXDATE) da `item.recurrence` di Google Calendar. */
+export const parseGoogleExdates = (recurrence: readonly string[] | undefined, zone: string): string[] => {
+  if (!Array.isArray(recurrence) || !recurrence.length) return [];
+  const dates = new Set<string>();
+  for (const entry of recurrence) {
+    if (typeof entry !== "string") continue;
+    const upper = entry.trim().toUpperCase();
+    if (!upper.startsWith("EXDATE:") && !upper.startsWith("EXDATE;")) continue;
+    const colon = entry.indexOf(":");
+    if (colon < 0) continue;
+    const rawValues = entry.slice(colon + 1).trim();
+    if (!rawValues) continue;
+    for (const token of rawValues.split(",")) {
+      const date = parseRRuleUntil(token, zone);
+      if (date && isCivilDate(date)) dates.add(date);
+    }
+  }
+  return [...dates].sort();
+};
+
+const canonicalJson = (value: unknown): string =>
+  JSON.stringify(value, (_key, item) => {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      return Object.fromEntries(Object.entries(item as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    }
+    return item;
+  });
+
 const eventsEqualContent = (a: CalendarEvent, b: CalendarEvent): boolean => {
   const strip = (event: CalendarEvent) => {
     const { updatedAt: _u, ...rest } = event;
     return rest;
   };
-  return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+  return canonicalJson(strip(a)) === canonicalJson(strip(b));
 };
 
 /**
@@ -355,12 +390,14 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
     defaultCategory = "personal",
     items,
     fullSync,
+    pruneAfter,
     now,
     newId
   } = input;
 
   const prefix = gcalCalendarPrefix(calendarId);
   const existingByUid = new Map<string, CalendarEvent>();
+  const seriesByUid = new Map<string, CalendarEvent>();
   const existingById = new Map<string, CalendarEvent>();
   const childRowsBySeries = new Map<string, CalendarEvent[]>();
 
@@ -368,6 +405,7 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
     existingById.set(event.id, event);
     if (event.sourceUid?.startsWith(prefix)) {
       existingByUid.set(event.sourceUid, event);
+      if (!isOccurrenceRow(event)) seriesByUid.set(event.sourceUid, event);
     }
     if (isOccurrenceRow(event) && event.seriesId) {
       const list = childRowsBySeries.get(event.seriesId) ?? [];
@@ -387,16 +425,12 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
   const putsById = new Map<string, CalendarEvent>();
   const deleteIds = new Set<string>();
   const seenUids = new Set<string>();
+  const exdatesBySeries = new Map<string, { series: CalendarEvent; seriesUid: string; exdates: string[] }>();
   let added = 0;
   let updated = 0;
 
-  const findSeries = (recurringEventId: string): CalendarEvent | undefined => {
-    const uid = gcalSourceUid(calendarId, recurringEventId);
-    for (const candidate of putsById.values()) {
-      if (candidate.sourceUid === uid) return candidate;
-    }
-    return existingByUid.get(uid);
-  };
+  const findSeries = (recurringEventId: string): CalendarEvent | undefined =>
+    seriesByUid.get(gcalSourceUid(calendarId, recurringEventId));
 
   for (const item of ordered) {
     if (!item || typeof item.id !== "string" || !item.id.trim()) continue;
@@ -432,7 +466,7 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
         };
         if (!existingRow) {
           putsById.set(rowId, cancelledRow);
-          updated += 1;
+          added += 1;
         } else if (!eventsEqualContent(existingRow, cancelledRow)) {
           putsById.set(rowId, cancelledRow);
           updated += 1;
@@ -453,8 +487,8 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
         description: (item.description ?? "").trim(),
         category: existingRow?.category ?? series.category ?? defaultCategory,
         subjectId: existingRow?.subjectId ?? series.subjectId,
-        color: existingRow?.colorCustom ? existingRow.color : resolveColor(item, calendarColor),
-        colorCustom: existingRow?.colorCustom ?? true,
+        color: existingRow?.colorCustom === true ? existingRow.color : resolveColor(item, calendarColor),
+        colorCustom: existingRow?.colorCustom,
         priority: existingRow?.priority ?? series.priority ?? "medium",
         start: timing.start,
         end: timing.end,
@@ -518,8 +552,8 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
       description: (item.description ?? "").trim(),
       category: existing?.category ?? defaultCategory,
       subjectId: existing?.subjectId,
-      color: existing?.colorCustom ? existing.color : resolveColor(item, calendarColor),
-      colorCustom: existing?.colorCustom ?? true,
+      color: existing?.colorCustom === true ? existing.color : resolveColor(item, calendarColor),
+      colorCustom: existing?.colorCustom,
       priority: existing?.priority ?? "medium",
       start: timing.start,
       end: timing.end,
@@ -542,6 +576,12 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
     };
 
     const nextEvent = applyRepeatFields(baseEvent, { repeatChanged: true, timeZone: timing.timeZone });
+    seriesByUid.set(uid, nextEvent);
+
+    const exdates = parsedRule ? parseGoogleExdates(item.recurrence, timing.timeZone) : [];
+    if (exdates.length) {
+      exdatesBySeries.set(id, { series: nextEvent, seriesUid: uid, exdates });
+    }
 
     if (!existing) {
       putsById.set(id, nextEvent);
@@ -552,15 +592,56 @@ export function planGoogleSync(input: PlanGoogleSyncInput): GoogleSyncPlan {
     }
   }
 
+  // Converte eventuali EXDATE della serie in righe occorrenza cancellate (senza sovrascrivere istanze esplicite).
+  for (const { series, seriesUid, exdates } of exdatesBySeries.values()) {
+    if (deleteIds.has(series.id)) continue;
+    for (const origDate of exdates) {
+      const rowId = occurrenceId(series.id, origDate);
+      if (putsById.has(rowId)) continue;
+      const byRowId = existingById.get(rowId);
+      if (byRowId?.sourceUid && seenUids.has(byRowId.sourceUid)) continue;
+      const exUid = `${seriesUid}:exdate:${origDate}`;
+      seenUids.add(exUid);
+      const existingRow = byRowId ?? existingByUid.get(exUid);
+      const cancelledRow: CalendarEvent = {
+        ...(existingRow ?? series),
+        id: rowId,
+        seriesId: series.id,
+        originalDate: origDate,
+        cancelled: true,
+        archived: true,
+        sourceUid: exUid,
+        repeat: undefined,
+        repeatLegacy: undefined,
+        recurrence: "none",
+        recurrenceUntil: undefined,
+        createdAt: existingRow?.createdAt ?? now,
+        updatedAt: now
+      };
+      if (!existingRow) {
+        putsById.set(rowId, cancelledRow);
+        added += 1;
+      } else if (!eventsEqualContent(existingRow, cancelledRow)) {
+        putsById.set(rowId, cancelledRow);
+        updated += 1;
+      }
+    }
+  }
+
   // Su fullSync (primo sync o reset 410 Gone) rimuoviamo gli eventi di questo calendario Google
-  // che non esistono più su Google.
+  // che non esistono più su Google. Con `pruneAfter` (sync iniziale con timeMin) preserviamo lo storico precedente.
+  const pruneAfterMs = pruneAfter ? Date.parse(pruneAfter) : Number.NaN;
+  const hasPruneFloor = Number.isFinite(pruneAfterMs);
   if (fullSync) {
     for (const [uid, existing] of existingByUid.entries()) {
-      if (!seenUids.has(uid)) {
-        deleteIds.add(existing.id);
-        for (const child of childRowsBySeries.get(existing.id) ?? []) {
-          deleteIds.add(child.id);
-        }
+      if (seenUids.has(uid)) continue;
+      if (hasPruneFloor) {
+        const startMs = Date.parse(existing.start);
+        if (Number.isFinite(startMs) && startMs < pruneAfterMs) continue;
+      }
+      deleteIds.add(existing.id);
+      for (const child of childRowsBySeries.get(existing.id) ?? []) {
+        deleteIds.add(child.id);
       }
     }
   }
@@ -607,6 +688,8 @@ export interface PlanGoogleTasksSyncInput {
   defaultCategory?: EventCategory;
   timeZone?: string;
   items: readonly GoogleTaskItem[];
+  /** true se la paginazione Google Tasks è stata interrotta: evita di eliminare task non ancora letti. */
+  truncated?: boolean;
   now: string;
   newId: () => string;
 }
@@ -650,7 +733,7 @@ export function planGoogleTasksSync(input: PlanGoogleTasksSyncInput): GoogleSync
 
   for (const item of items) {
     if (!item || typeof item.id !== "string" || !item.id.trim()) continue;
-    if (item.deleted || item.hidden) continue;
+    if (item.deleted || (item.hidden && item.status !== "completed")) continue;
 
     const dueDate = typeof item.due === "string" ? item.due.slice(0, 10) : "";
     if (!isCivilDate(dueDate)) continue;
@@ -673,8 +756,8 @@ export function planGoogleTasksSync(input: PlanGoogleTasksSyncInput): GoogleSync
       description: (item.notes ?? "").trim(),
       category: existing?.category ?? defaultCategory,
       subjectId: existing?.subjectId,
-      color: existing?.colorCustom ? existing.color : GTASK_DEFAULT_COLOR,
-      colorCustom: existing?.colorCustom ?? true,
+      color: existing?.colorCustom === true ? existing.color : GTASK_DEFAULT_COLOR,
+      colorCustom: existing?.colorCustom,
       priority: existing?.priority ?? "medium",
       start: range.start,
       end: range.end,
@@ -705,9 +788,11 @@ export function planGoogleTasksSync(input: PlanGoogleTasksSyncInput): GoogleSync
     }
   }
 
-  for (const [uid, existing] of existingByUid.entries()) {
-    if (!seenUids.has(uid)) {
-      deleteIds.add(existing.id);
+  if (!input.truncated) {
+    for (const [uid, existing] of existingByUid.entries()) {
+      if (!seenUids.has(uid)) {
+        deleteIds.add(existing.id);
+      }
     }
   }
 

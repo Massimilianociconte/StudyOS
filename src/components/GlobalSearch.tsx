@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { format, parseISO } from "date-fns";
+import { format, isValid, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
 import { AnimatePresence, m } from "framer-motion";
+import { useShallow } from "zustand/react/shallow";
 import type { AppView, CalendarEvent, Subject } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
 import { Icon } from "./Icon";
@@ -117,8 +118,26 @@ const Highlight = ({ text, query }: { text: string; query: string }) => {
   );
 };
 
+const safeFormatDate = (raw: string | Date | undefined, pattern: string): string => {
+  if (!raw) return "";
+  const date = typeof raw === "string" ? parseISO(raw) : raw;
+  return isValid(date) ? format(date, pattern, { locale: it }) : "";
+};
+
 export function GlobalSearch({ onJump }: { onJump: (view: AppView) => void }) {
-  const { tasks, events, subjects, exams, attachments, sessions, topics, goals, notes } = useStudyStore();
+  const { tasks, events, subjects, exams, attachments, sessions, topics, goals, notes } = useStudyStore(
+    useShallow((state) => ({
+      tasks: state.tasks,
+      events: state.events,
+      subjects: state.subjects,
+      exams: state.exams,
+      attachments: state.attachments,
+      sessions: state.sessions,
+      topics: state.topics,
+      goals: state.goals,
+      notes: state.notes
+    }))
+  );
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -140,7 +159,7 @@ export function GlobalSearch({ onJump }: { onJump: (view: AppView) => void }) {
         { text: task.tags.join(" "), weight: 0.5 }
       ]);
       if (s > 0) {
-        const due = task.dueDate ? format(parseISO(task.dueDate), "d MMM HH:mm", { locale: it }) : null;
+        const due = task.dueDate ? safeFormatDate(task.dueDate, "d MMM HH:mm") || null : null;
         out.push({
           id: task.id,
           kind: "task",
@@ -166,8 +185,8 @@ export function GlobalSearch({ onJump }: { onJump: (view: AppView) => void }) {
       const subject = subjectOf(subjects, event.subjectId);
       const when =
         event.allDay === true
-          ? `${format(allDayFirstDate(event), "d MMM", { locale: it })} · ${ALL_DAY_LABEL}`
-          : format(parseISO(event.start), "d MMM HH:mm", { locale: it });
+          ? [safeFormatDate(allDayFirstDate(event), "d MMM"), ALL_DAY_LABEL].filter(Boolean).join(" · ")
+          : safeFormatDate(event.start, "d MMM HH:mm");
       out.push({
         id: event.id,
         kind: "event",
@@ -219,7 +238,7 @@ export function GlobalSearch({ onJump }: { onJump: (view: AppView) => void }) {
           // Non superato senza nuova data: la data passata e lo stato di prima lo farebbero sembrare in arrivo.
           subtitle: isDateToDecide(exam)
             ? SEARCH_TEXT.examDateToDecide
-            : `${format(parseISO(exam.date), "d MMM yyyy", { locale: it })} · ${exam.preparation}% preparazione · ${EXAM_STATUS_LABEL[exam.status] ?? exam.status}`,
+            : [safeFormatDate(exam.date, "d MMM yyyy"), `${exam.preparation}% preparazione`, EXAM_STATUS_LABEL[exam.status] ?? exam.status].filter(Boolean).join(" · "),
           view: "exams",
           icon: kindIcon.exam,
           score: s,
@@ -287,7 +306,7 @@ export function GlobalSearch({ onJump }: { onJump: (view: AppView) => void }) {
           subtitle: [
             subject?.name,
             `${topic.completedReviews} ripassi`,
-            `prossimo ${format(parseISO(topic.nextReviewDate), "d MMM", { locale: it })}`
+            safeFormatDate(topic.nextReviewDate, "d MMM") ? `prossimo ${safeFormatDate(topic.nextReviewDate, "d MMM")}` : ""
           ]
             .filter(Boolean)
             .join(" · "),

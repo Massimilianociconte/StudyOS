@@ -12,7 +12,8 @@
 import type { CollectionKey, CollectionsState } from "./collections";
 import { COLLECTIONS } from "./collections";
 import { GROUP_COLLECTIONS } from "./syncScope";
-import type { Subject } from "../types";
+import { recordedSubjectIds } from "./grades";
+import type { Exam, Subject } from "../types";
 
 /** Collezioni che non si toccano: dati dei gruppi (sono anche di altre persone) e notifiche. */
 const SKIP: ReadonlySet<CollectionKey> = new Set<CollectionKey>([...GROUP_COLLECTIONS, "subjects", "notifications"]);
@@ -105,13 +106,21 @@ export const mergedSubject = (keep: Subject, drop: Subject, now: string, name?: 
 };
 
 /** Perché due materie non si possono unire (testo per la persona), o `null` se si può. */
-export const mergeBlocker = (keep: Subject | undefined, drop: Subject | undefined, sharedSubjectIds: ReadonlySet<string> = new Set()): string | null => {
+export const mergeBlocker = (
+  keep: Subject | undefined,
+  drop: Subject | undefined,
+  sharedSubjectIds: ReadonlySet<string> = new Set(),
+  exams: readonly Exam[] = []
+): string | null => {
   if (!keep || !drop) return "Materia non trovata.";
   if (keep.id === drop.id) return "Scegli due materie diverse.";
   if (keep.universityCourseId && drop.universityCourseId && keep.universityCourseId !== drop.universityCourseId)
     return "Sono due insegnamenti diversi del corso di laurea: non si possono unire.";
   if (sharedSubjectIds.has(drop.id))
     return `«${drop.name}» è condivisa con altre persone: togli prima la condivisione, oppure tieni questa materia e unisci l'altra.`;
+  const recorded = recordedSubjectIds(exams);
+  if (recorded.has(keep.id) && recorded.has(drop.id))
+    return "Entrambe le materie hanno già un voto o un'idoneità registrata nel libretto: verifica o rimuovi il doppione prima di unirle.";
   return null;
 };
 
@@ -137,7 +146,7 @@ export const planSubjectMerge = (
 ): SubjectMergePlan => {
   const keep = state.subjects.find((subject) => subject.id === keepId);
   const drop = state.subjects.find((subject) => subject.id === dropId);
-  const blocker = mergeBlocker(keep, drop, options.sharedSubjectIds);
+  const blocker = mergeBlocker(keep, drop, options.sharedSubjectIds, state.exams);
   if (blocker || !keep || !drop) throw new Error(blocker ?? "Materia non trovata.");
   const subject = mergedSubject(keep, drop, options.now, options.name);
   const next: Partial<CollectionsState> = {

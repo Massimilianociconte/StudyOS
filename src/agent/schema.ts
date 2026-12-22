@@ -38,6 +38,14 @@ const matchesType = (value: unknown, type: JsonSchema["type"]) => {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+const isRealCivilDate = (value: string) => {
+  if (!DATE_RE.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+};
+
 export const validateSchema = (schema: JsonSchema, value: unknown, path = "input"): SchemaResult<unknown> => {
   if (value === undefined) {
     if (schema.default !== undefined) return validateSchema({ ...schema, default: undefined }, schema.default, path);
@@ -56,7 +64,7 @@ export const validateSchema = (schema: JsonSchema, value: unknown, path = "input
     if (schema.minLength !== undefined && value.length < schema.minLength) return { ok: false, error: `${path} è troppo corto.` };
     if (schema.maxLength !== undefined && value.length > schema.maxLength) return { ok: false, error: `${path} supera ${schema.maxLength} caratteri.` };
     if (schema.pattern && value !== "" && !new RegExp(schema.pattern).test(value)) return { ok: false, error: `${path} ha un formato non valido.` };
-    if (value !== "" && schema.format === "date" && (!DATE_RE.test(value) || !Number.isFinite(Date.parse(value)))) {
+    if (value !== "" && schema.format === "date" && !isRealCivilDate(value)) {
       return { ok: false, error: `${path} deve essere una data YYYY-MM-DD.` };
     }
     if (value !== "" && schema.format === "date-time" && !Number.isFinite(Date.parse(value))) {
@@ -80,8 +88,7 @@ export const validateSchema = (schema: JsonSchema, value: unknown, path = "input
       return { ok: true, data: items };
     }
   }
-  if (schema.type === "object" || schema.properties) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: `${path} deve essere un oggetto.` };
+  if ((schema.type === "object" || schema.properties) && typeof value === "object" && value !== null && !Array.isArray(value)) {
     // Oggetto libero (chiave → valore, es. meta delle raccolte): lo controlla lo strumento.
     if (!schema.properties && schema.additionalProperties !== false) return { ok: true, data: value };
     const source = value as Record<string, unknown>;

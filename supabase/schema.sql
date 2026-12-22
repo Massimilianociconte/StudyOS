@@ -153,7 +153,10 @@ begin
     v_type := v_row->>'entity_type';
     v_id := v_row->>'entity_id';
     v_payload := v_row->'payload';
-    v_deleted := coalesce((v_row->>'deleted')::boolean, false);
+    if (v_row ? 'deleted') and coalesce(jsonb_typeof(v_row->'deleted'), 'null') not in ('boolean', 'null') then
+      raise exception 'Entità di sincronizzazione non valida';
+    end if;
+    v_deleted := case when jsonb_typeof(v_row->'deleted') = 'boolean' then (v_row->>'deleted')::boolean else false end;
     if nullif(v_type, '') is null or nullif(v_id, '') is null
        or jsonb_typeof(v_payload) <> 'object'
        or (v_payload->>'id') is distinct from v_id then
@@ -172,12 +175,15 @@ begin
        ) then
       v_payload := jsonb_set(v_payload, '{storedFile}', '"cloud"');
     end if;
-    -- Revisione finale (L-4): un materiale senza `storedFile` tiene il segno della riga viva salvata,
-    -- come studyos_agent_push (agent.sql). Lo manda così solo una scheda rimasta aperta con l'app di
-    -- prima (non conosce il campo): l'app non lo toglie mai, e un materiale eliminato arriva come
-    -- tombstone (deleted), che qui non passa.
-    if v_type = 'attachment' and not v_deleted and not (v_payload ? 'storedFile') then
-      v_payload := v_payload || coalesce((
+    -- Revisione finale (L-4): un materiale senza `storedFile` (o con null, "" o un valore non valido)
+    -- tiene il segno della riga viva salvata, come studyos_agent_push (agent.sql). Lo manda così solo
+    -- una scheda rimasta aperta con l'app di prima (non conosce il campo) o un payload malformato:
+    -- l'app non lo toglie mai, e un materiale eliminato arriva come tombstone (deleted).
+    if v_type = 'attachment' and not v_deleted
+       and (not (v_payload ? 'storedFile')
+         or coalesce(jsonb_typeof(v_payload->'storedFile'), '') <> 'string'
+         or v_payload->>'storedFile' not in ('local', 'cloud')) then
+      v_payload := (v_payload - 'storedFile') || coalesce((
         select jsonb_build_object('storedFile', s.payload->'storedFile')
         from public.studyos_items as s
         where s.user_id = p_user_id and s.entity_type = 'attachment' and s.entity_id = v_id

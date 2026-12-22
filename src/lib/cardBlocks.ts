@@ -274,9 +274,10 @@ const safeAttrValue = (name: string, value: string): string | null => {
   if (name === "xmlns") return v === "http://www.w3.org/2000/svg" ? v : null;
   if (name === "xmlns:xlink") return v === "http://www.w3.org/1999/xlink" ? v : null;
   if (lower.includes("url(")) {
-    // Solo riferimenti interni: url(#gradiente)
+    // Solo riferimenti interni: url(#gradiente); rifiuta anche url( non chiuse.
+    const opens = lower.match(/url\(/g)?.length ?? 0;
     const urls = lower.match(/url\(([^)]*)\)/g) ?? [];
-    if (!urls.every((item) => /^url\(\s*['"]?#[\w.-]+['"]?\s*\)$/.test(item))) return null;
+    if (urls.length !== opens || !urls.every((item) => /^url\(\s*['"]?#[\w.-]+['"]?\s*\)$/.test(item))) return null;
   }
   if (name === "style" && (/[\\@<>]/.test(v) || lower.includes("expression") || lower.includes("import"))) return null;
   return v;

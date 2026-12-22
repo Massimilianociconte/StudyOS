@@ -16,7 +16,7 @@ import type { Holiday } from "../../lib/holidays";
 import { continuedFrom, holidaysByDay, listDayOf, occasionText, spanText } from "../../lib/calendarRender";
 import { HolidayChip, HolidaysNote, TypeIcon, useEventPaint, useEventTheme } from "./bars";
 import { ExamChip, TaskChip } from "./chips";
-import { allDayEventLabel, defaultStartFor, editOccurrence, occurrenceSubject, pointerPoint, sharedOutline, sharedOutlineClass } from "./shared";
+import { allDayEventLabel, defaultStartFor, editOccurrence, eventOrigin, ORIGIN_SHORT_LABEL, occurrenceSubject, pointerPoint, sharedOutline, sharedOutlineClass } from "./shared";
 import type { CalendarOccurrence, Handlers } from "./types";
 
 /** Le voci di ogni giorno di un elenco: una voce su più giorni compare una volta sola. */
@@ -133,6 +133,9 @@ export function DayList({
 export function EventRow({ item, handlers, listDay }: { item: CalendarOccurrence; handlers: Handlers; listDay?: string }) {
   const paint = useEventPaint()(item, handlers.subjects);
   const allDay = isAllDayEvent(item);
+  const origin = eventOrigin(item);
+  const isDone = item.status === "done";
+  const isExternal = origin === "gcal" || origin === "gtask";
   // Su più giorni: il periodo al posto di "Tutto il giorno" o dell'orario.
   const range = spanText(item);
   const occasion = occasionText(item);
@@ -148,30 +151,42 @@ export function EventRow({ item, handlers, listDay }: { item: CalendarOccurrence
       onMouseEnter={(event) => handlers.onPreviewEvent(item, pointerPoint(event))}
       onMouseMove={(event) => handlers.onPreviewMove(pointerPoint(event))}
       onMouseLeave={handlers.onPreviewHide}
-      className={`flex w-full min-w-0 items-center gap-3 rounded-[14px] px-2.5 py-2 text-left hover:bg-[var(--surface-soft)] ${item.status === "done" ? "opacity-75" : ""} ${sharedOutlineClass(item)}`}
+      className={`flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-[14px] px-2.5 py-2 text-left hover:bg-[var(--surface-soft)] ${
+        isDone ? "opacity-60" : ""
+      } ${origin === "gtask" ? "bg-[var(--surface-soft)]" : ""} ${sharedOutlineClass(item)}`}
       style={sharedOutline(item)}
     >
       {allDay ? (
-        <span className="w-12 shrink-0 text-center text-xs font-black text-[var(--faint)]" title={allDayEventLabel(item)} aria-hidden="true">
-          —
+        <span className="w-11 shrink-0 text-center text-[10px] font-black uppercase text-[var(--faint)]" title={allDayEventLabel(item)} aria-hidden="true">
+          {origin === "gtask" ? "Task" : "Giorno"}
         </span>
       ) : from ? (
         // Il giorno e l'ora d'inizio sono nella riga sotto il titolo ("Dal mer 11 nov, 23:17–00:17").
-        <span className="w-12 shrink-0 text-[11px] font-black text-[var(--muted)]" aria-hidden="true">
+        <span className="w-11 shrink-0 text-[10px] font-black text-[var(--muted)]" aria-hidden="true">
           {CALENDAR_VIEW_TEXT.continues}
         </span>
       ) : (
-        <span className="w-12 shrink-0 text-xs font-black tabular-nums">{timeLabel(item.start)}</span>
+        <span className="w-11 shrink-0 text-xs font-black tabular-nums">{timeLabel(item.start)}</span>
       )}
-      {/* Tipologia: icona sul colore della tipologia (o della materia). */}
-      <span
-        className="grid h-8 w-8 shrink-0 grid-cols-1 place-items-center rounded-[10px]"
-        style={{ background: paint.style.background, color: paint.style.text, boxShadow: `inset 0 0 0 1px ${paint.style.border}` }}
-      >
-        <TypeIcon paint={paint} className="h-4 w-4" />
-      </span>
+      {/* Tipologia: icona sul colore della tipologia (o spunta per Google Tasks). */}
+      {origin === "gtask" ? (
+        <span
+          aria-hidden="true"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full border-2"
+          style={{ borderColor: paint.style.border, background: isDone ? paint.style.border : "transparent" }}
+        >
+          {isDone ? <Icon name="Check" className="h-3.5 w-3.5 text-[#10131d]" /> : null}
+        </span>
+      ) : (
+        <span
+          className="grid h-8 w-8 shrink-0 grid-cols-1 place-items-center rounded-[10px]"
+          style={{ background: paint.style.background, color: paint.style.text, boxShadow: `inset 0 0 0 1px ${paint.style.border}` }}
+        >
+          <TypeIcon paint={paint} className="h-4 w-4" />
+        </span>
+      )}
       <span className="min-w-0 flex-1">
-        <span className="one-line-safe block text-sm font-extrabold">
+        <span className={`two-line-safe block text-sm leading-snug ${isExternal ? "font-bold" : "font-extrabold"} ${isDone && origin === "gtask" ? "line-through text-[var(--muted)]" : ""}`}>
           {item.recurring ? (
             <span role="img" aria-label={CALENDAR_VIEW_TEXT.recurring}>
               ↻{" "}
@@ -179,14 +194,18 @@ export function EventRow({ item, handlers, listDay }: { item: CalendarOccurrence
           ) : null}
           {item.title}
         </span>
-        <span className="one-line-safe block text-xs font-bold text-[var(--muted)]">
+        <span className="one-line-safe mt-0.5 block text-xs font-bold text-[var(--muted)]">
           {when}
           {occasion ? ` · ${occasion}` : ""}
           {subject ? ` · ${subject}` : ""}
         </span>
       </span>
       {item.sharedFrom ? <SharedMark origin={item.sharedFrom} /> : null}
-      <Tag className="hidden shrink-0 sm:inline-flex">{eventTypeLabel(paint.type)}</Tag>
+      {isExternal ? (
+        <Tag className="shrink-0 !px-2 !py-0.5 !text-[10px]">{ORIGIN_SHORT_LABEL[origin]}</Tag>
+      ) : (
+        <Tag className="hidden shrink-0 sm:inline-flex">{eventTypeLabel(paint.type)}</Tag>
+      )}
     </button>
   );
 }

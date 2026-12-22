@@ -6,7 +6,7 @@
 type Bytes = Uint8Array<ArrayBuffer>;
 
 export type WebPushSubscription = { endpoint: string; p256dh: string; auth: string };
-export type WebPushOptions = { publicKey: string; privateKey: string; subject: string; topic?: string };
+export type WebPushOptions = { publicKey: string; privateKey: string; subject: string; topic?: string; vapidKey?: CryptoKey };
 export type SenderKeys = { publicKey: Uint8Array; privateKey: CryptoKey };
 
 /** Dimensione del record dichiarata nell'intestazione (RFC 8291 §4). */
@@ -141,12 +141,13 @@ export async function vapidAuthorization(
   publicKey: string,
   privateKey: string,
   subject: string,
-  nowSeconds: number = Math.floor(Date.now() / 1000)
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+  preImportedKey?: CryptoKey
 ): Promise<string> {
   const aud = new URL(endpoint).origin;
   const part = (value: unknown) => toBase64Url(encoder.encode(JSON.stringify(value)));
   const unsigned = `${part({ typ: "JWT", alg: "ES256" })}.${part({ aud, exp: nowSeconds + VAPID_EXPIRY_SECONDS, sub: subject })}`;
-  const key = await importEcPrivateKey(publicKey, privateKey, "ECDSA");
+  const key = preImportedKey ?? (await importEcPrivateKey(publicKey, privateKey, "ECDSA"));
   // WebCrypto firma ECDSA nel formato r||s (64 byte), lo stesso che vuole JWS.
   const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, encoder.encode(unsigned)));
   return `vapid t=${unsigned}.${toBase64Url(signature)}, k=${publicKey}`;
@@ -165,7 +166,7 @@ export async function pushTopic(tag: string): Promise<string> {
 export async function sendWebPush(sub: WebPushSubscription, payload: string, opts: WebPushOptions): Promise<{ status: number }> {
   const body = await encryptPayload(encoder.encode(payload), sub.p256dh, sub.auth);
   const headers: Record<string, string> = {
-    authorization: await vapidAuthorization(sub.endpoint, opts.publicKey, opts.privateKey, opts.subject),
+    authorization: await vapidAuthorization(sub.endpoint, opts.publicKey, opts.privateKey, opts.subject, undefined, opts.vapidKey),
     "content-encoding": "aes128gcm",
     "content-type": "application/octet-stream",
     ttl: String(PUSH_TTL_SECONDS),
@@ -176,6 +177,7 @@ export async function sendWebPush(sub: WebPushSubscription, payload: string, opt
     method: "POST",
     headers,
     body,
+    redirect: "manual",
     signal: AbortSignal.timeout(PUSH_TIMEOUT_MS)
   });
   await response.body?.cancel();

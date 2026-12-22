@@ -150,7 +150,7 @@ select
   -- La lettura del bucket passa da query_to_xml: senza lo schema storage dà false invece di un errore.
   case when to_regclass('storage.buckets') is null then false
     else coalesce((xpath('/row/ready/text()', query_to_xml(
-      'select count(*) = 1 and bool_and(not public and file_size_limit = 26214400 and ''application/pdf'' = any(allowed_mime_types) and not (''text/html'' = any(allowed_mime_types))) as ready from storage.buckets where id = ''studyos-files''',
+      'select count(*) = 1 and bool_and(not public and file_size_limit = 26214400 and ''application/pdf'' = any(allowed_mime_types) and not (''text/html'' = any(allowed_mime_types)) and not (''image/svg+xml'' = any(allowed_mime_types))) as ready from storage.buckets where id = ''studyos-files''',
       false, true, '')))[1]::text = 'true', false)
   end as files_bucket_ready,
   (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
@@ -188,6 +188,14 @@ select
     else coalesce((xpath('/row/n/text()', query_to_xml(
         'select count(*) as n from public.studyos_shares where grantee_email is not null',
         false, true, '')))[1]::text = '0', false)
+      and case when not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'studyos_share_invites' and column_name = 'recipient_email'
+      ) then true
+      else coalesce((xpath('/row/n/text()', query_to_xml(
+        'select count(*) as n from public.studyos_share_invites where recipient_email is not null',
+        false, true, '')))[1]::text = '0', false)
+      end
       and coalesce(pg_get_functiondef(to_regprocedure('public.accept_share_invite(uuid,text,text,jsonb)'))
         not like '%studyos_account_email%', false)
   end as emails_hidden_ready,

@@ -6,25 +6,78 @@ import { PUBLISHED_HOST } from "../src/agent/hubEndpoint";
 export interface GcalEnv {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  /** Impostare a "0" in produzione per bloccare origini e redirect URI localhost/127.0.0.1. */
+  ALLOW_LOCAL_ORIGINS?: string;
 }
 
 const PUBLISHED_ORIGIN = `https://${PUBLISHED_HOST}`;
-const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/;
-const ALLOWED_REDIRECT_URIS = new Set([
-  `${PUBLISHED_ORIGIN}/StudyOS/gcal-callback.html`,
+const PUBLISHED_REDIRECT_URI = `${PUBLISHED_ORIGIN}/StudyOS/gcal-callback.html`;
+const LOCAL_REDIRECT_URIS = new Set([
   "http://localhost:5173/gcal-callback.html",
-  "http://127.0.0.1:5173/gcal-callback.html"
+  "http://127.0.0.1:5173/gcal-callback.html",
+  "http://localhost:4173/gcal-callback.html",
+  "http://127.0.0.1:4173/gcal-callback.html"
 ]);
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const MAX_BODY_BYTES = 8 * 1024;
+const GCAL_TIMEOUT_MS = 10_000;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 30;
+const RATE_LIMIT_MAX_KEYS = 2_000;
 
-export const isAllowedGcalOrigin = (origin: string | null): origin is string => {
-  if (!origin) return false;
-  return origin === PUBLISHED_ORIGIN || LOCAL_ORIGIN.test(origin);
+const rateBuckets = new Map<string, number[]>();
+
+const allowLocalOrigins = (env?: Pick<GcalEnv, "ALLOW_LOCAL_ORIGINS">): boolean =>
+  env?.ALLOW_LOCAL_ORIGINS !== "0";
+
+const isValidLocalOrigin = (origin: string): boolean => {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" || url.username || url.password) return false;
+  if (url.hostname !== "localhost" && url.hostname !== "127.0.0.1") return false;
+  if (url.pathname !== "/" || url.search || url.hash) return false;
+  if (url.origin !== origin) return false;
+  if (url.port) {
+    const port = Number(url.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
+  return true;
 };
 
-export const isAllowedRedirectUri = (uri: string): boolean => ALLOWED_REDIRECT_URIS.has(uri);
+export const isAllowedGcalOrigin = (origin: string | null, env?: Pick<GcalEnv, "ALLOW_LOCAL_ORIGINS">): origin is string => {
+  if (!origin) return false;
+  if (origin === PUBLISHED_ORIGIN) return true;
+  return allowLocalOrigins(env) && isValidLocalOrigin(origin);
+};
+
+export const isAllowedRedirectUri = (uri: string, env?: Pick<GcalEnv, "ALLOW_LOCAL_ORIGINS">): boolean =>
+  uri === PUBLISHED_REDIRECT_URI || (allowLocalOrigins(env) && LOCAL_REDIRECT_URIS.has(uri));
+
+/** Rate limit leggero per IP e per isolato (finestra scorrevole da 60 s, mappa limitata). */
+function checkRateLimit(request: Request, now = Date.now()): boolean {
+  const ip = request.headers.get("cf-connecting-ip")?.trim();
+  if (!ip) return true;
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  for (const [key, timestamps] of rateBuckets) {
+    const fresh = timestamps.filter((ts) => ts > cutoff);
+    if (fresh.length === 0) rateBuckets.delete(key);
+    else if (fresh.length !== timestamps.length) rateBuckets.set(key, fresh);
+  }
+  const existing = rateBuckets.get(ip) ?? [];
+  if (existing.length >= RATE_LIMIT_MAX_REQUESTS) return false;
+  if (!rateBuckets.has(ip) && rateBuckets.size >= RATE_LIMIT_MAX_KEYS) {
+    const oldestKey = rateBuckets.keys().next().value;
+    if (oldestKey !== undefined) rateBuckets.delete(oldestKey);
+  }
+  existing.push(now);
+  rateBuckets.set(ip, existing);
+  return true;
+}
 
 const corsHeaders = (origin: string): Record<string, string> => ({
   "access-control-allow-origin": origin,
@@ -34,22 +87,48 @@ const corsHeaders = (origin: string): Record<string, string> => ({
   vary: "Origin"
 });
 
-const json = (status: number, body: unknown, origin?: string) =>
+const json = (status: number, body: unknown, origin?: string, extraHeaders: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
-      ...(origin ? corsHeaders(origin) : {})
+      ...(origin ? corsHeaders(origin) : {}),
+      ...extraHeaders
     }
   });
 
-async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+/** Legge il corpo in streaming fino a `limit` byte UTF-8; oltre restituisce null senza leggere il resto. */
+async function readLimitedUtf8(request: Request, limit: number): Promise<string | null> {
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return null;
-  if (!request.body) return {};
-  const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return null;
+  if (Number.isFinite(declared) && declared > limit) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+  const text = await readLimitedUtf8(request, MAX_BODY_BYTES);
+  if (text === null) return null;
+  if (!text) return {};
   try {
     const parsed = JSON.parse(text);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
@@ -61,9 +140,12 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
 const isNonEmptyText = (value: unknown, max = 4096): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.length <= max;
 
+const isTimeoutError = (error: unknown): boolean =>
+  error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+
 export async function handleGcal(request: Request, env: GcalEnv, fetchImpl: typeof fetch = fetch): Promise<Response> {
   const origin = request.headers.get("origin");
-  if (!isAllowedGcalOrigin(origin)) {
+  if (!isAllowedGcalOrigin(origin, env)) {
     return json(403, { error: "origin_not_allowed" });
   }
 
@@ -72,6 +154,9 @@ export async function handleGcal(request: Request, env: GcalEnv, fetchImpl: type
   }
   if (request.method !== "POST") {
     return json(405, { error: "method_not_allowed" }, origin);
+  }
+  if (!checkRateLimit(request)) {
+    return json(429, { error: "rate_limited" }, origin, { "retry-after": "60" });
   }
 
   const clientId = env.GOOGLE_CLIENT_ID?.trim();
@@ -93,7 +178,7 @@ export async function handleGcal(request: Request, env: GcalEnv, fetchImpl: type
     if (!isNonEmptyText(code, 2048) || !isNonEmptyText(codeVerifier, 256) || !isNonEmptyText(redirectUri, 512)) {
       return json(400, { error: "missing_parameters" }, origin);
     }
-    if (!isAllowedRedirectUri(redirectUri)) {
+    if (!isAllowedRedirectUri(redirectUri, env)) {
       return json(400, { error: "invalid_redirect_uri" }, origin);
     }
 
@@ -106,11 +191,17 @@ export async function handleGcal(request: Request, env: GcalEnv, fetchImpl: type
       client_secret: clientSecret
     });
 
-    const upstream = await fetchImpl(GOOGLE_TOKEN_URL, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: params.toString()
-    });
+    let upstream: Response;
+    try {
+      upstream = await fetchImpl(GOOGLE_TOKEN_URL, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+        signal: AbortSignal.timeout(GCAL_TIMEOUT_MS)
+      });
+    } catch (error) {
+      return json(isTimeoutError(error) ? 504 : 502, { error: isTimeoutError(error) ? "upstream_timeout" : "upstream_error" }, origin);
+    }
     const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
     if (!upstream.ok || typeof payload.access_token !== "string") {
       return json(upstream.status === 400 ? 400 : 502, {
@@ -140,11 +231,17 @@ export async function handleGcal(request: Request, env: GcalEnv, fetchImpl: type
       client_secret: clientSecret
     });
 
-    const upstream = await fetchImpl(GOOGLE_TOKEN_URL, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: params.toString()
-    });
+    let upstream: Response;
+    try {
+      upstream = await fetchImpl(GOOGLE_TOKEN_URL, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+        signal: AbortSignal.timeout(GCAL_TIMEOUT_MS)
+      });
+    } catch (error) {
+      return json(isTimeoutError(error) ? 504 : 502, { error: isTimeoutError(error) ? "upstream_timeout" : "upstream_error" }, origin);
+    }
     const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
     if (!upstream.ok || typeof payload.access_token !== "string") {
       const code = typeof payload.error === "string" ? payload.error : "refresh_failed";
@@ -168,11 +265,21 @@ export async function handleGcal(request: Request, env: GcalEnv, fetchImpl: type
       return json(400, { error: "missing_token" }, origin);
     }
     const params = new URLSearchParams({ token });
-    await fetchImpl(GOOGLE_REVOKE_URL, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: params.toString()
-    }).catch(() => undefined);
+    let upstream: Response;
+    try {
+      upstream = await fetchImpl(GOOGLE_REVOKE_URL, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+        signal: AbortSignal.timeout(GCAL_TIMEOUT_MS)
+      });
+    } catch (error) {
+      return json(isTimeoutError(error) ? 504 : 502, { revoked: false, error: isTimeoutError(error) ? "upstream_timeout" : "revoke_failed" }, origin);
+    }
+    await upstream.body?.cancel();
+    if (!upstream.ok) {
+      return json(upstream.status === 400 ? 400 : 502, { revoked: false, error: "revoke_failed" }, origin);
+    }
     return json(200, { revoked: true }, origin);
   }
 

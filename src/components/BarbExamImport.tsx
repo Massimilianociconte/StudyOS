@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { BARB_EXAM_COURSES, BARB_EXAM_SESSIONS, barbExamSourceUid, resolveBarbCourse } from "../lib/university/examSessions";
 import { selectPreferences, useStudyStore } from "../store/useStudyStore";
 import { courseColor } from "../lib/barbCourseVisuals";
@@ -26,7 +27,16 @@ function CourseCheckbox({ checked, mixed, disabled, onChange, label }: { checked
 }
 
 export function BarbExamImport({ onClose }: { onClose: () => void }) {
-  const { subjects, exams, events, importBarbExamSessions, setActiveView, preferences } = useStudyStore();
+  const { subjects, exams, events, importBarbExamSessions, setActiveView, preferences } = useStudyStore(
+    useShallow((state) => ({
+      subjects: state.subjects,
+      exams: state.exams,
+      events: state.events,
+      importBarbExamSessions: state.importBarbExamSessions,
+      setActiveView: state.setActiveView,
+      preferences: state.preferences
+    }))
+  );
   // Corso di laurea spento in Impostazioni: la sezione non è nel menu, quindi niente link che ci porta.
   const showBarb = selectPreferences({ preferences }).showBarb;
   // Il giorno di Roma, come le date ufficiali: un appello di ieri non si aggiunge più.

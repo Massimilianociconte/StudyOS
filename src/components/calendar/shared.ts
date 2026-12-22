@@ -35,6 +35,30 @@ export const defaultStartFor = (day: Date) => proposedStart(day);
 
 export const allDayEventLabel = (event: CalendarEvent) => (event.tags?.includes("appello-importato") ? CALENDAR_VIEW_TEXT.examDate : ALL_DAY_LABEL);
 
+/** Origine visiva di una voce del calendario (per gerarchia e filtri rapidi). */
+export type CalendarSourceKind = "all" | "native" | "gcal" | "gtask" | "exam";
+
+export type EventOrigin = "gtask" | "gcal" | "groupExam" | "shared" | "native";
+
+export const eventOrigin = (item: { sourceUid?: string; sharedFrom?: unknown; groupExam?: unknown }): EventOrigin => {
+  if (item.groupExam) return "groupExam";
+  if (item.sharedFrom) return "shared";
+  if (typeof item.sourceUid === "string") {
+    if (item.sourceUid.startsWith("gtask:")) return "gtask";
+    if (item.sourceUid.startsWith("gcal:")) return "gcal";
+  }
+  return "native";
+};
+
+export const ORIGIN_SHORT_LABEL: Record<Exclude<EventOrigin, "native">, string> = {
+  gcal: "GCal",
+  gtask: "Tasks",
+  groupExam: "Gruppo",
+  shared: "Condiviso"
+};
+
+export const isCompletedItem = (item: Pick<CalendarEvent, "status">) => item.status === "done";
+
 // Spostato in hooks/ (lo usano anche le Impostazioni): qui resta per chi lo importa dal calendario.
 export { useMediaQuery } from "../../hooks/useMediaQuery";
 

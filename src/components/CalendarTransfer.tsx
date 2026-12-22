@@ -1,4 +1,5 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { format, parseISO } from "date-fns";
 import type { EventCategory } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
@@ -80,7 +81,15 @@ const useSynced = () => {
  * che lo chiede. L'importazione mostra un'anteprima (regole di ripetizione, avvisi) prima di scrivere.
  */
 export function CalendarTransfer({ ref }: { ref?: Ref<CalendarTransferHandle> } = {}) {
-  const { events, exams, tasks, subjects, importEvents } = useStudyStore();
+  const { events, exams, tasks, subjects, importEvents } = useStudyStore(
+    useShallow((state) => ({
+      events: state.events,
+      exams: state.exams,
+      tasks: state.tasks,
+      subjects: state.subjects,
+      importEvents: state.importEvents
+    }))
+  );
   const fileInput = useRef<HTMLInputElement>(null);
   const top = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);

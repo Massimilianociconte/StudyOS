@@ -1,4 +1,4 @@
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { m } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
@@ -100,7 +100,13 @@ export default function App() {
   }, [loading]);
 
   // Sincronizzazione opzionale Google Calendar: si carica solo se attivata su questo dispositivo
-  // (o se c'è un redirect OAuth mobile in attesa di completamento).
+  // (o se c'è un redirect OAuth mobile in attesa di completamento), e si riattiva anche subito dopo la connessione.
+  const [gcalTick, setGcalTick] = useState(0);
+  useEffect(() => {
+    const onGcalChanged = () => setGcalTick((value) => value + 1);
+    window.addEventListener("studyos:gcal-changed", onGcalChanged);
+    return () => window.removeEventListener("studyos:gcal-changed", onGcalChanged);
+  }, []);
   useEffect(() => {
     if (loading || locked || error) return;
     let hasGcal = false;
@@ -122,7 +128,7 @@ export default function App() {
       cancelled = true;
       stop?.();
     };
-  }, [loading, locked, error]);
+  }, [loading, locked, error, gcalTick]);
 
   // Tema scelto qui prima che seguisse l'account: passa all'account una volta, appena finisce una
   // sincronizzazione di questa sessione (preferenze aggiornate, niente copia vecchia sopra quella del cloud).
@@ -134,7 +140,7 @@ export default function App() {
       const finished = previous === "syncing" && sync.status === "idle";
       previous = sync.status;
       const state = useStudyStore.getState();
-      if (done || !finished || state.locked) return;
+      if (done || !finished || state.locked || sync.accountChoice) return;
       done = true;
       const look = lookToMigrate(state.settings, selectPreferences(state), defaultSettings());
       if (look) void state.updateAppearance(look);

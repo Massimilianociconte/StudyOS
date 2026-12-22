@@ -29,7 +29,15 @@ export const EMAIL_HIDDEN = "[email nascosta]";
 const UNIMI_ADDRESS = /^[A-Za-z0-9._+-]+@[uU][nN][iI][mM][iI]\.[iI][tT]$/;
 const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
 const STRANGE_SPACES = /[\u0085\u2028\u2029\u1680]/g;
-const AT_FORMS = /&#0*64;|&#[xX]0*40;|&[cC][oO][mM][mM][aA][tT];|(?<=[^ \t\n\r\f\v])(?:\([aA][tT]\)|\[[aA][tT]\]|\{[aA][tT]\})(?=[^ \t\n\r\f\v])/g;
+const AT_ENTITY = /&#0*64;|&#[xX]0*40;|&[cC][oO][mM][mM][aA][tT];/g;
+const AT_BRACKET = /\([aA][tT]\)|\[[aA][tT]\]|\{[aA][tT]\}/g;
+const isAsciiSpace = (code: number) =>
+  code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c || code === 0x0b;
+const replaceAtForms = (text: string): string =>
+  text.replace(AT_ENTITY, "@").replace(AT_BRACKET, (match, offset: number, whole: string) => {
+    if (offset === 0 || offset + match.length >= whole.length) return match;
+    return !isAsciiSpace(whole.charCodeAt(offset - 1)) && !isAsciiSpace(whole.charCodeAt(offset + match.length)) ? "@" : match;
+  });
 /** Inizio di un indirizzo http(s) fino al percorso (nome del sito, ed eventuali utente e password). */
 const URL_HEAD = /^[hH][tT][tT][pP][sS]?:\/\/[^/?# \t\n\r\f\v]*/;
 /** Percorso, domanda e frammento di quell'indirizzo: fino al primo spazio. */
@@ -55,7 +63,7 @@ const MAX_GROWTH = 32;
  * `url`: il testo è un link (campi url e website), e «%40» nel percorso di un indirizzo http(s) resta com'è.
  */
 export const normalizeEmailText = (text: string, url = false): string => {
-  const base = text.normalize("NFKC").replace(INVISIBLE, "").replace(STRANGE_SPACES, " ").replace(AT_FORMS, "@");
+  const base = replaceAtForms(text.normalize("NFKC").replace(INVISIBLE, "").replace(STRANGE_SPACES, " "));
   const head = url ? URL_HEAD.exec(base)?.[0] : undefined;
   if (head === undefined) return base.replaceAll("%40", "@");
   const path = URL_PATH.exec(base.slice(head.length))?.[0] ?? "";

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { localDayKey } from "../lib/dates";
 import type { PaletteName, StudySnapshot, ThemeMode, UserSettings } from "../types";
 import {
@@ -96,9 +97,8 @@ const formatDay = (iso: string) => {
 };
 
 export function SettingsView() {
-  const store = useStudyStore();
-  const preferences = selectPreferences(store);
   const {
+    preferences: rawPreferences,
     settings,
     updateSettings,
     updateAppearance,
@@ -115,9 +115,37 @@ export function SettingsView() {
     tasks,
     events,
     attachments
-  } = store;
+  } = useStudyStore(
+    useShallow((state) => ({
+      preferences: state.preferences,
+      settings: state.settings,
+      updateSettings: state.updateSettings,
+      updateAppearance: state.updateAppearance,
+      updatePreferences: state.updatePreferences,
+      enableVault: state.enableVault,
+      disableVault: state.disableVault,
+      lockVault: state.lockVault,
+      vaultBusy: state.vaultBusy,
+      replaceAllData: state.replaceAllData,
+      mergeData: state.mergeData,
+      resetAllData: state.resetAllData,
+      subjects: state.subjects,
+      exams: state.exams,
+      tasks: state.tasks,
+      events: state.events,
+      attachments: state.attachments
+    }))
+  );
+  const preferences = selectPreferences({ preferences: rawPreferences });
   const [backupPassphrase, setBackupPassphrase] = useState("");
   const [exportEncrypted, setExportEncrypted] = useState(settings.security.backupEncryptionDefault);
+  const [exporting, setExporting] = useState(false);
+  const [nameDraft, setNameDraft] = useState(preferences.displayName);
+  const nameTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    setNameDraft(preferences.displayName);
+  }, [preferences.displayName]);
+  useEffect(() => () => window.clearTimeout(nameTimer.current), []);
   const [vaultPassphrase, setVaultPassphrase] = useState("");
   const [vaultHint, setVaultHint] = useState("");
   const [importPassphrase, setImportPassphrase] = useState("");
@@ -239,6 +267,7 @@ export function SettingsView() {
   }, [section, focusTick]);
 
   const exportBackup = async (scope: "full" | "tasks" | "calendar" | "subjects" = "full") => {
+    if (exporting) return;
     const turn = actionTurn.current;
     const report = (text: string) => {
       if (turn === actionTurn.current) setMessage(text);
@@ -249,6 +278,7 @@ export function SettingsView() {
       return;
     }
 
+    setExporting(true);
     try {
       await whenPersisted();
       const state = useStudyStore.getState();
@@ -322,6 +352,8 @@ export function SettingsView() {
       report(`Copia scaricata: la trovi nella cartella dei download. Conservala in un posto sicuro.${filesNote}`);
     } catch (error) {
       report(plainError(error, "Download della copia non riuscito. Riprova."));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -510,8 +542,17 @@ export function SettingsView() {
               <Field label="Il tuo nome">
                 <input
                   className={inputClass}
-                  value={preferences.displayName}
-                  onChange={(event) => void updatePreferences({ displayName: event.target.value })}
+                  value={nameDraft}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setNameDraft(value);
+                    window.clearTimeout(nameTimer.current);
+                    nameTimer.current = window.setTimeout(() => void updatePreferences({ displayName: value }), 300);
+                  }}
+                  onBlur={() => {
+                    window.clearTimeout(nameTimer.current);
+                    if (nameDraft !== preferences.displayName) void updatePreferences({ displayName: nameDraft });
+                  }}
                   placeholder="Es. Giulia"
                   autoComplete="given-name"
                 />
@@ -778,20 +819,20 @@ export function SettingsView() {
             ) : null}
 
             <div className="flex flex-wrap gap-2">
-              <Button icon="Download" variant="primary" onClick={() => exportBackup("full")}>
-                Scarica una copia di sicurezza
+              <Button icon="Download" variant="primary" disabled={exporting} onClick={() => exportBackup("full")}>
+                {exporting ? "Preparazione copia…" : "Scarica una copia di sicurezza"}
               </Button>
             </div>
             <div>
               <p className="text-xs font-bold text-[var(--muted)]">Oppure scarica solo una parte:</p>
               <div className="mt-2 flex flex-wrap gap-2">
-                <Button icon="Download" variant="soft" onClick={() => exportBackup("calendar")}>
+                <Button icon="Download" variant="soft" disabled={exporting} onClick={() => exportBackup("calendar")}>
                   Solo calendario
                 </Button>
-                <Button icon="Download" variant="soft" onClick={() => exportBackup("tasks")}>
+                <Button icon="Download" variant="soft" disabled={exporting} onClick={() => exportBackup("tasks")}>
                   Solo attività
                 </Button>
-                <Button icon="Download" variant="soft" onClick={() => exportBackup("subjects")}>
+                <Button icon="Download" variant="soft" disabled={exporting} onClick={() => exportBackup("subjects")}>
                   Solo materie
                 </Button>
               </div>

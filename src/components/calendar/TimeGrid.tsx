@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type DragEvent as ReactDragEvent, type Mou
 import { addDays, format, isSameDay, parseISO, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
 import type { Exam, Task } from "../../types";
+import { Icon } from "../Icon";
 import { SharedMark } from "../SharedMark";
 import { Drawer } from "../ui";
 import { useNow } from "../../hooks/useNow";
@@ -91,6 +92,7 @@ export function TimeGrid({
   const grab = useRef<Grab | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [expandedDays, setExpandedDays] = useState<string[]>([]);
+  const [mobileTrayExpanded, setMobileTrayExpanded] = useState(false);
   const [band, setBand] = useState<{ day: Date; band: MoreBand<CalendarOccurrence> } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -240,10 +242,82 @@ export function TimeGrid({
 
       {/* fascia "tutto il giorno": barre (tutto il giorno, più giorni), esami e attività in scadenza */}
       {hasAllDay ? (
-        <div
-          className="mt-1.5 grid grid-cols-1 gap-x-1.5 gap-y-1 border-b border-[var(--border)] pb-1.5"
-          style={{ gridTemplateColumns: columns, gridTemplateRows: `${lanes ? `repeat(${lanes}, auto) ` : ""}auto` }}
-        >
+        <>
+          {/* Mobile Giorno: vassoio a tutta larghezza (niente colonna sinistra che schiaccia i titoli) e comprimibile. */}
+          {days.length === 1 ? (() => {
+            const entry = perDay[0];
+            const activeBars = entry.bars.filter((bar) => bar.item.status !== "done");
+            const doneBars = entry.bars.filter((bar) => bar.item.status === "done");
+            const activeTasks = entry.tasks.filter((task) => task.status !== "done");
+            const doneTasks = entry.tasks.filter((task) => task.status === "done");
+            const primaryItems = entry.holidays.length + entry.exams.length + activeBars.length + activeTasks.length;
+            const hiddenCount = doneBars.length + doneTasks.length + Math.max(0, primaryItems - 2);
+            const showAllMobile = mobileTrayExpanded || (hiddenCount === 0);
+            const visibleActiveBars = showAllMobile ? activeBars : activeBars.slice(0, Math.max(0, 2 - entry.exams.length));
+            const visibleActiveTasks = showAllMobile ? activeTasks : activeTasks.slice(0, Math.max(0, 2 - entry.exams.length - visibleActiveBars.length));
+            const visibleHolidays = showAllMobile ? entry.holidays : entry.holidays.slice(0, Math.max(0, 2 - entry.exams.length - visibleActiveBars.length - visibleActiveTasks.length));
+            const collapsedCount =
+              (entry.holidays.length - visibleHolidays.length) +
+              (activeBars.length - visibleActiveBars.length) +
+              (activeTasks.length - visibleActiveTasks.length) +
+              doneBars.length +
+              doneTasks.length;
+            return (
+              <div className="mt-1.5 border-b border-[var(--border)] pb-2 sm:hidden">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-wide text-[var(--faint)]">
+                    {CALENDAR_VIEW_TEXT.allDayRow} · {entry.holidays.length + entry.exams.length + entry.bars.length + entry.tasks.length}
+                  </span>
+                  {collapsedCount > 0 || (mobileTrayExpanded && (doneBars.length + doneTasks.length > 0 || primaryItems > 2)) ? (
+                    <button
+                      type="button"
+                      aria-expanded={mobileTrayExpanded}
+                      onClick={() => setMobileTrayExpanded((value) => !value)}
+                      className="inline-flex min-h-8 items-center gap-1 rounded-full bg-[var(--surface-soft)] px-2.5 text-[11px] font-black text-[var(--accent-ink)]"
+                    >
+                      <Icon name={mobileTrayExpanded ? "ChevronUp" : "ChevronDown"} className="h-3.5 w-3.5" />
+                      {mobileTrayExpanded ? "Riduci" : `Mostra altri (${collapsedCount})`}
+                    </button>
+                  ) : null}
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {visibleHolidays.map((holiday) => (
+                    <HolidayChip key={holidayId(holiday)} holiday={holiday} theme={theme} />
+                  ))}
+                  {entry.exams.map((exam) => (
+                    <ExamChip key={exam.id} exam={exam} subjects={handlers.subjects} onOpen={handlers.onOpenExam} roomy />
+                  ))}
+                  {visibleActiveBars.map((bar) => {
+                    const position = dayOfSpan(entry.ymd, bar.startDay, bar.endDay);
+                    return (
+                      <EventBar
+                        key={bar.id}
+                        item={bar.item}
+                        handlers={handlers}
+                        showOrigin
+                        className="min-h-9 rounded-[10px] px-2.5 text-xs"
+                        detail={position && position.total > 1 ? CALENDAR_LAYOUT_TEXT.dayOfSpan(position.index, position.total) : undefined}
+                      />
+                    );
+                  })}
+                  {visibleActiveTasks.map((task) => (
+                    <TaskChip key={task.id} task={task} handlers={handlers} roomy />
+                  ))}
+                  {showAllMobile && doneBars.map((bar) => (
+                    <EventBar key={bar.id} item={bar.item} handlers={handlers} showOrigin className="min-h-9 rounded-[10px] px-2.5 text-xs" />
+                  ))}
+                  {showAllMobile && doneTasks.map((task) => (
+                    <TaskChip key={task.id} task={task} handlers={handlers} roomy />
+                  ))}
+                </div>
+              </div>
+            );
+          })() : null}
+
+          <div
+            className={`mt-1.5 grid-cols-1 gap-x-1.5 gap-y-1 border-b border-[var(--border)] pb-1.5 ${days.length === 1 ? "hidden sm:grid" : "grid"}`}
+            style={{ gridTemplateColumns: columns, gridTemplateRows: `${lanes ? `repeat(${lanes}, auto) ` : ""}auto` }}
+          >
           <span
             className="pt-1 text-right text-[10px] font-black uppercase leading-tight text-[var(--faint)]"
             style={{ gridColumn: 1, gridRow: `1 / ${lanes + 2}` }}
@@ -327,7 +401,8 @@ export function TimeGrid({
               </div>
             );
           })}
-        </div>
+          </div>
+        </>
       ) : null}
 
       {hiddenBefore > 0 ? (

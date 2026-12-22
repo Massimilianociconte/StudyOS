@@ -8,6 +8,7 @@ import {
   isGcalEvent,
   isGoogleImportedEvent,
   isGtaskEvent,
+  parseGoogleExdates,
   parseGoogleRRule,
   planGoogleSync,
   planGoogleTasksSync
@@ -323,6 +324,154 @@ describe("googleCalendar mapping and incremental sync", () => {
     assert.equal(second.puts[0].status, "done");
     assert.deepEqual(second.deletes, [t2.id]);
   });
+
+  it("handles +nth/5/-2 monthly BYDAY, EXDATE lines, canonical key order, color updates, pruneAfter, and completed hidden tasks", () => {
+    // +2MO maps directly; 5MO / -2FR preserve sourceRRule instead of returning undefined.
+    const plusTwo = parseGoogleRRule(["RRULE:FREQ=MONTHLY;BYDAY=+2MO"], "Europe/Rome");
+    assert.deepEqual(plusTwo?.monthly, { by: "weekday", nth: 2, weekday: "MO" });
+    const fifth = parseGoogleRRule(["RRULE:FREQ=MONTHLY;BYDAY=5MO"], "Europe/Rome");
+    assert.equal(fifth?.freq, "monthly");
+    assert.equal(fifth?.sourceRRule, "FREQ=MONTHLY;BYDAY=5MO");
+    const negTwo = parseGoogleRRule(["RRULE:FREQ=MONTHLY;BYDAY=-2FR"], "Europe/Rome");
+    assert.equal(negTwo?.sourceRRule, "FREQ=MONTHLY;BYDAY=-2FR");
+
+    // EXDATE parsing & cancelled occurrence creation + added counter (not updated)
+    assert.deepEqual(
+      parseGoogleExdates(["EXDATE;TZID=Europe/Rome:20261223T090000,20261230T090000", "EXDATE;VALUE=DATE:20270106"], "Europe/Rome"),
+      ["2026-12-23", "2026-12-30", "2027-01-06"]
+    );
+    const withExdates = planGoogleSync({
+      existingEvents: [],
+      calendarId: "primary",
+      calendarColor: "#039BE5",
+      calendarTimeZone: "Europe/Rome",
+      fullSync: true,
+      now: NOW,
+      newId: seqId(),
+      items: [
+        {
+          id: "ex-series",
+          status: "confirmed",
+          summary: "Corso",
+          start: { dateTime: "2026-12-16T09:00:00+01:00", timeZone: "Europe/Rome" },
+          end: { dateTime: "2026-12-16T10:00:00+01:00", timeZone: "Europe/Rome" },
+          recurrence: ["RRULE:FREQ=WEEKLY", "EXDATE;TZID=Europe/Rome:20261223T090000"]
+        },
+        {
+          id: "ex-series_20261230",
+          status: "cancelled",
+          recurringEventId: "ex-series",
+          originalStartTime: { dateTime: "2026-12-30T09:00:00+01:00" }
+        }
+      ]
+    });
+    assert.equal(withExdates.added, 3);
+    assert.equal(withExdates.updated, 0);
+    const seriesEv = withExdates.puts.find((e) => !e.seriesId);
+    assert.equal(seriesEv.colorCustom, undefined);
+
+    // Canonical key order equality (Postgres jsonb round-trip simulation)
+    const reordered = Object.fromEntries(Object.entries(seriesEv).reverse());
+    const noopReordered = planGoogleSync({
+      existingEvents: [reordered],
+      calendarId: "primary",
+      calendarColor: "#039BE5",
+      calendarTimeZone: "Europe/Rome",
+      fullSync: false,
+      now: "2026-12-15T12:00:00.000Z",
+      newId: seqId(),
+      items: [
+        {
+          id: "ex-series",
+          status: "confirmed",
+          summary: "Corso",
+          start: { dateTime: "2026-12-16T09:00:00+01:00", timeZone: "Europe/Rome" },
+          end: { dateTime: "2026-12-16T10:00:00+01:00", timeZone: "Europe/Rome" },
+          recurrence: ["RRULE:FREQ=WEEKLY"]
+        }
+      ]
+    });
+    assert.equal(noopReordered.puts.length, 0);
+    assert.equal(noopReordered.updated, 0);
+
+    // Color update propagates when colorCustom is not true, and preserves custom color when true
+    const colorUpdated = planGoogleSync({
+      existingEvents: [seriesEv],
+      calendarId: "primary",
+      calendarColor: "#D50000",
+      calendarTimeZone: "Europe/Rome",
+      fullSync: false,
+      now: "2026-12-15T12:05:00.000Z",
+      newId: seqId(),
+      items: [
+        {
+          id: "ex-series",
+          status: "confirmed",
+          summary: "Corso",
+          start: { dateTime: "2026-12-16T09:00:00+01:00", timeZone: "Europe/Rome" },
+          end: { dateTime: "2026-12-16T10:00:00+01:00", timeZone: "Europe/Rome" },
+          recurrence: ["RRULE:FREQ=WEEKLY"]
+        }
+      ]
+    });
+    assert.equal(colorUpdated.updated, 1);
+    assert.equal(colorUpdated.puts[0].color, "#D50000");
+
+    const customLocked = planGoogleSync({
+      existingEvents: [{ ...seriesEv, color: "#112233", colorCustom: true }],
+      calendarId: "primary",
+      calendarColor: "#D50000",
+      calendarTimeZone: "Europe/Rome",
+      fullSync: false,
+      now: "2026-12-15T12:05:00.000Z",
+      newId: seqId(),
+      items: [
+        {
+          id: "ex-series",
+          status: "confirmed",
+          summary: "Corso",
+          start: { dateTime: "2026-12-16T09:00:00+01:00", timeZone: "Europe/Rome" },
+          end: { dateTime: "2026-12-16T10:00:00+01:00", timeZone: "Europe/Rome" },
+          recurrence: ["RRULE:FREQ=WEEKLY"]
+        }
+      ]
+    });
+    assert.equal(customLocked.puts.length, 0);
+
+    // pruneAfter preserves older imported events on fullSync
+    const oldEvent = { ...seriesEv, id: "old-1", sourceUid: gcalSourceUid("primary", "old-1"), start: "2026-01-10T09:00:00.000Z", end: "2026-01-10T10:00:00.000Z", repeat: undefined };
+    const newEvent = { ...seriesEv, id: "new-1", sourceUid: gcalSourceUid("primary", "new-1"), start: "2026-12-20T09:00:00.000Z", end: "2026-12-20T10:00:00.000Z", repeat: undefined };
+    const pruned = planGoogleSync({
+      existingEvents: [oldEvent, newEvent],
+      calendarId: "primary",
+      calendarTimeZone: "Europe/Rome",
+      fullSync: true,
+      pruneAfter: "2026-09-01T00:00:00.000Z",
+      now: NOW,
+      newId: seqId(),
+      items: []
+    });
+    assert.deepEqual(pruned.deletes, ["new-1"]);
+
+    // Google Tasks: hidden+completed kept, hidden+needsAction skipped, truncated skips prune
+    const taskPlan = planGoogleTasksSync({
+      existingEvents: [
+        { ...newEvent, id: "existing-task", sourceUid: gtaskSourceUid("@default", "missing-task"), tags: [GTASK_TAG] }
+      ],
+      listId: "@default",
+      timeZone: "Europe/Rome",
+      truncated: true,
+      now: NOW,
+      newId: seqId(),
+      items: [
+        { id: "h-done", title: "Fatto nascosto", status: "completed", hidden: true, due: "2026-12-18T00:00:00.000Z" },
+        { id: "h-open", title: "Aperto nascosto", status: "needsAction", hidden: true, due: "2026-12-18T00:00:00.000Z" }
+      ]
+    });
+    assert.equal(taskPlan.added, 1);
+    assert.equal(taskPlan.puts[0].sourceUid, gtaskSourceUid("@default", "h-done"));
+    assert.equal(taskPlan.deletes.length, 0);
+  });
 });
 
 describe("worker /gcal/* OAuth proxy", () => {
@@ -426,5 +575,77 @@ describe("worker /gcal/* OAuth proxy", () => {
     assert.equal(res.status, 401);
     const body = await res.json();
     assert.equal(body.error, "invalid_grant");
+  });
+
+  it("blocks localhost origins/redirects when ALLOW_LOCAL_ORIGINS is '0' and returns non-200 on revoke failure", async () => {
+    const prodEnv = { ...env, ALLOW_LOCAL_ORIGINS: "0" };
+    const blocked = await handleGcal(
+      new Request("https://hub.workers.dev/gcal/refresh", {
+        method: "POST",
+        headers: { origin: "http://localhost:5173", "content-type": "application/json" },
+        body: JSON.stringify({ refresh_token: "rt" })
+      }),
+      prodEnv
+    );
+    assert.equal(blocked.status, 403);
+
+    const badLocalRedirect = await handleGcal(
+      new Request("https://hub.workers.dev/gcal/exchange", {
+        method: "POST",
+        headers: { origin: "https://massimilianociconte.github.io", "content-type": "application/json" },
+        body: JSON.stringify({
+          code: "c",
+          code_verifier: "v",
+          redirect_uri: "http://localhost:5173/gcal-callback.html"
+        })
+      }),
+      prodEnv
+    );
+    assert.equal(badLocalRedirect.status, 400);
+
+    const invalidPort = await handleGcal(
+      new Request("https://hub.workers.dev/gcal/refresh", {
+        method: "POST",
+        headers: { origin: "http://localhost:99999", "content-type": "application/json" },
+        body: JSON.stringify({ refresh_token: "rt" })
+      }),
+      env
+    );
+    assert.equal(invalidPort.status, 403);
+
+    const revokeFail = await handleGcal(
+      new Request("https://hub.workers.dev/gcal/revoke", {
+        method: "POST",
+        headers: { origin: "https://massimilianociconte.github.io", "content-type": "application/json" },
+        body: JSON.stringify({ token: "bad-token" })
+      }),
+      prodEnv,
+      async () => new Response("error", { status: 503 })
+    );
+    assert.equal(revokeFail.status, 502);
+    const revokeBody = await revokeFail.json();
+    assert.equal(revokeBody.revoked, false);
+  });
+
+  it("rate-limits excessive requests per cf-connecting-ip", async () => {
+    const ip = "203.0.113.42";
+    let lastStatus = 0;
+    for (let i = 0; i < 31; i += 1) {
+      const res = await handleGcal(
+        new Request("https://hub.workers.dev/gcal/revoke", {
+          method: "POST",
+          headers: {
+            origin: "https://massimilianociconte.github.io",
+            "content-type": "application/json",
+            "cf-connecting-ip": ip
+          },
+          body: JSON.stringify({ token: "tok" })
+        }),
+        env,
+        async () => new Response(null, { status: 200 })
+      );
+      lastStatus = res.status;
+    }
+    assert.equal(lastStatus, 429);
   });
 });

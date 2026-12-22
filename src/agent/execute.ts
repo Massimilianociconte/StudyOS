@@ -25,6 +25,7 @@ import { gradeStats, isValidGrade, librettoEntries, missingGrades, projectedStat
 import { isGradePending, reviewStatus, subjectProgress, taskWeight } from "../lib/subjectProgress";
 import { SubjectDuplicateError, subjectMatches } from "../lib/subjectIdentity";
 import { subjectFieldsProblem } from "../lib/subjectFields";
+import { validSubjectOrder } from "../lib/subjectSort";
 import { catalogLinkChoice, catalogLinkPatch, type CatalogSubjectFields } from "../lib/catalogLink";
 import { examDateOut } from "../lib/examOutcome";
 import { DEGREE_PROGRAMS, isDegreeProgramId, projectGraduation } from "../lib/graduation";
@@ -267,7 +268,7 @@ export const executeAgentTool = async (name: string, args: Args): Promise<AgentC
       case "studyos_update_goal":
         return updateGoal(args);
       case "studyos_delete_goal":
-        return remove("goals", text(args.id), "Obiettivo non trovato.", async () => undefined);
+        return remove("goals", text(args.id), "Obiettivo non trovato.", () => state().deleteGoal(text(args.id)));
       case "studyos_get_preferences":
         return ok({ preferences: publicPreferences(selectPreferences(current)) });
       case "studyos_update_preferences":
@@ -1315,12 +1316,17 @@ const updateMaterial = async (args: Args): Promise<AgentCallResult> => {
   return ok({ id });
 };
 
+const NOTE_BODY_PREVIEW = 180;
+
 const listNotes = (args: Args): AgentCallResult => {
   const query = queryOf(args);
   const items = state().notes
     .filter((item) => includes(query, item.title, item.body))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .map((item) => publicEntity({ ...item, body: item.body.length > 180 ? `${item.body.slice(0, 180)}…` : item.body }));
+    .map((item) => publicEntity(
+      { ...item, body: item.body.length > NOTE_BODY_PREVIEW ? `${item.body.slice(0, NOTE_BODY_PREVIEW)}…` : item.body },
+      item.body.length > NOTE_BODY_PREVIEW ? { truncated: ["body"] } : {}
+    ));
   return ok(page(items, args));
 };
 
@@ -1350,7 +1356,14 @@ const createNote = async (args: Args): Promise<AgentCallResult> => {
 
 const updateNote = async (args: Args): Promise<AgentCallResult> => {
   const id = text(args.id);
-  if (!state().notes.some((item) => item.id === id)) return fail("not_found", "Nota non trovata.");
+  const note = state().notes.find((item) => item.id === id);
+  if (!note) return fail("not_found", "Nota non trovata.");
+  const clippedNote = clippedRewrite(
+    args,
+    [{ field: "body", stored: note.body, max: NOTE_BODY_PREVIEW }],
+    "Leggi la nota intera con studyos_get_note e manda quel testo modificato."
+  );
+  if (clippedNote) return clippedNote;
   const patch = pick(args, ["title", "body"]);
   await mutateNotes(state().notes.map((item) => (item.id === id ? { ...item, ...patch, updatedAt: nowIso() } : item)));
   return ok({ id });
@@ -1402,13 +1415,14 @@ const updateGoal = async (args: Args): Promise<AgentCallResult> => {
 };
 
 const updatePreferences = async (args: Args): Promise<AgentCallResult> => {
-  const patch = pick(args, ["displayName", "weeklyTargetMinutes", "degreeCfu", "showBarb", "degreeProgram", "sbThesisGrade", "barbThesisPoints", "abroad"]);
+  const patch = pick(args, ["displayName", "weeklyTargetMinutes", "degreeCfu", "showBarb", "degreeProgram", "sbThesisGrade", "barbThesisPoints", "abroad", "subjectSort", "subjectOrder"]);
   if (!Object.keys(patch).length) return fail("invalid", "Indica almeno un campo da aggiornare.");
   // Come in Impostazioni: almeno un'ora a settimana (0 darebbe percentuali senza senso).
   const weekly = patch.weeklyTargetMinutes;
   if (weekly !== undefined && !(Number.isInteger(weekly) && (weekly as number) >= WEEKLY_TARGET_MIN && (weekly as number) <= WEEKLY_TARGET_MAX)) {
     return fail("invalid", `weeklyTargetMinutes deve essere un numero intero di minuti da ${WEEKLY_TARGET_MIN} a ${WEEKLY_TARGET_MAX}: da 1 a 80 ore, come in Impostazioni.`);
   }
+  if (patch.subjectOrder !== undefined) patch.subjectOrder = validSubjectOrder(patch.subjectOrder);
   await state().updatePreferences(patch as PreferencesPatch);
   return ok({ preferences: publicPreferences(selectPreferences(state())) });
 };

@@ -268,7 +268,11 @@ export const moveCards = async (ids: readonly string[], deckId: string) => {
         const { subjectId: _old, ...rest } = card;
         return { ...rest, deckId, ...(subjectId ? { subjectId } : {}), position: position++, updatedAt: laterStamp(card.updatedAt) };
       }),
-      cardStates: current.cardStates.map((item) => (set.has(item.id) && !item.ownerId ? { ...item, deckId, ...(subjectId ? { subjectId } : {}) } : item))
+      cardStates: current.cardStates.map((item) => {
+        if (!set.has(item.id) || item.ownerId) return item;
+        const { subjectId: _old, ...rest } = item;
+        return { ...rest, deckId, ...(subjectId ? { subjectId } : {}) };
+      })
     };
   });
 };

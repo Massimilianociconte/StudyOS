@@ -29,9 +29,15 @@ const PUBLISHED_FRESH_MS = 45_000;
 const STALE_CALL_MS = 120_000;
 /** Il lastSeen di un browser si salva al più una volta al giorno: serve solo a dimenticare i browser spariti. */
 const SEEN_SAVE_MS = 24 * 60 * 60_000;
-/** Collegamento del browser: 8 tentativi sbagliati negli ultimi 10 minuti bloccano /pair finché non escono dalla finestra. */
+/** Collegamento del browser: 8 tentativi sbagliati negli ultimi 10 minuti bloccano /pair per quell'IP finché non escono dalla finestra. */
 const PAIR_WINDOW_MS = 10 * 60_000;
 const PAIR_MAX_FAILURES = 8;
+/** Limiti di frequenza per IP su endpoint pubblici (finestra scorrevole, Map limitate). */
+const MAX_RATE_IPS = 256;
+const RATE_WINDOW_MS = 60_000;
+const REGISTER_RATE_MAX = 15;
+const AUTHORIZE_RATE_MAX = 30;
+const MAX_BRIDGE_TOKENS = 200;
 
 const isPendingResult = (result: AgentCallResult | undefined) => Boolean(result?.ok && result.data.status === "pending_approval");
 
@@ -112,6 +118,13 @@ const protocolStatus = (request: Request, message: unknown): { status: number; b
   return null;
 };
 
+export interface BridgeTokenRecord {
+  tokenHash: string;
+  browserId: string;
+  account: string;
+  createdAt: number;
+}
+
 export interface HubSnapshot {
   issuer: string;
   bridgeToken: string;
@@ -121,10 +134,14 @@ export interface HubSnapshot {
   /** Errori negli ultimi 10 minuti e fine del blocco: scritti per gli stati di prima, letti solo se manca `pairFailureTimes`. */
   pairFailures: number;
   pairLockedUntil: number;
-  /** Istanti dei tentativi di collegamento sbagliati ancora nella finestra di 10 minuti. */
+  /** Istanti dei tentativi di collegamento sbagliati ancora nella finestra di 10 minuti (bucket predefinito/legacy). */
   pairFailureTimes?: number[];
+  /** Errori di /pair per IP client (finestra scorrevole, limitati). */
+  pairFailureByIp?: Array<{ ip: string; times: number[] }>;
   /** Browser collegati con il nome del loro account (assente negli snapshot di prima). */
   browsers?: BridgeBrowser[];
+  /** Token unici per browser (solo hash SHA-256). */
+  bridgeTokens?: BridgeTokenRecord[];
 }
 
 export interface HttpHubOptions {
@@ -186,10 +203,27 @@ type Job = CallJob | ConsentJob;
 interface Waiter {
   site: BridgeSite;
   account: string;
+  /** Chiave proprietaria del waiter per legare pendingJobOwner in /bridge/result. */
+  owner: string;
   active: boolean;
   resolve: (job: Job | null) => void;
   timer: ReturnType<typeof setTimeout> | null;
 }
+
+type BridgeAuth =
+  | { kind: "legacy" }
+  | { kind: "browser"; record: BridgeTokenRecord };
+
+const BASE_ALLOWED_HEADERS = [
+  "authorization",
+  "content-type",
+  "accept",
+  "mcp-protocol-version",
+  "mcp-method",
+  "mcp-name",
+  "mcp-session-id",
+  "last-event-id"
+] as const;
 
 const emptyOauth = (): PersistedOauth => ({ clients: [], access: [], refresh: [] });
 
@@ -244,8 +278,15 @@ export class HttpHub {
   private readonly approvalPollMs: number;
   private pairCode = "";
   private pairExpires = 0;
-  /** Tentativi sbagliati (al più gli ultimi `PAIR_MAX_FAILURES`): il blocco guarda solo gli ultimi 10 minuti. */
-  private pairFailureTimes: number[] = [];
+  /** Tentativi sbagliati di /pair per IP client (finestra di 10 minuti, Map limitata). */
+  private pairFailureByIp = new Map<string, number[]>();
+  /** Rate limiting per IP su /register e /authorize (Map limitate). */
+  private registerHits = new Map<string, number[]>();
+  private authorizeHits = new Map<string, number[]>();
+  /** Token unici per browser (chiave: hash SHA-256). */
+  private readonly bridgeTokens = new Map<string, BridgeTokenRecord>();
+  /** Proprietario (browserId o token:<hash>) di ogni azione consegnata e non ancora conclusa. */
+  private readonly pendingJobOwner = new Map<string, string>();
   private readonly calls: CallJob[] = [];
   private readonly consents: ConsentJob[] = [];
   private readonly finishers = new Map<string, (result: AgentCallResult) => void>();
@@ -273,16 +314,25 @@ export class HttpHub {
   }
 
   exportState(): HubSnapshot {
+    const defaultIp = this.defaultClientIp();
+    const defaultFailures = this.recentPairFailures(defaultIp);
+    const pairFailureByIp: Array<{ ip: string; times: number[] }> = [];
+    for (const [ip] of this.pairFailureByIp) {
+      const times = this.recentPairFailures(ip);
+      if (times.length) pairFailureByIp.push({ ip, times: [...times] });
+    }
     return {
       issuer: this.options.issuer,
       bridgeToken: this.bridgeToken,
       serviceToken: this.serviceToken,
       oauth: this.oauth.dump(),
       ledger: this.ledger.exportState(this.now()),
-      pairFailures: this.recentPairFailures().length,
-      pairLockedUntil: this.pairLockedUntil(),
-      pairFailureTimes: [...this.pairFailureTimes],
-      browsers: [...this.browsers.values()].filter((browser) => !browser.legacy).map((browser) => ({ ...browser }))
+      pairFailures: defaultFailures.length,
+      pairLockedUntil: this.pairLockedUntil(defaultIp),
+      pairFailureTimes: [...defaultFailures],
+      pairFailureByIp,
+      browsers: [...this.browsers.values()].filter((browser) => !browser.legacy).map((browser) => ({ ...browser })),
+      bridgeTokens: [...this.bridgeTokens.values()].map((record) => ({ ...record }))
     };
   }
 
@@ -293,12 +343,23 @@ export class HttpHub {
     }
     this.oauth.load(state.oauth ?? emptyOauth());
     this.ledger.importState(Array.isArray(state.ledger) ? state.ledger : []);
-    if (Array.isArray(state.pairFailureTimes)) {
-      this.pairFailureTimes = state.pairFailureTimes.filter((at): at is number => typeof at === "number" && Number.isFinite(at)).slice(-PAIR_MAX_FAILURES);
+    this.pairFailureByIp.clear();
+    const defaultIp = this.defaultClientIp();
+    if (Array.isArray(state.pairFailureByIp) && state.pairFailureByIp.length > 0) {
+      for (const entry of state.pairFailureByIp.slice(-MAX_RATE_IPS)) {
+        if (!entry || typeof entry.ip !== "string" || !Array.isArray(entry.times)) continue;
+        const times = entry.times.filter((at): at is number => typeof at === "number" && Number.isFinite(at)).slice(-PAIR_MAX_FAILURES);
+        if (times.length) this.pairFailureByIp.set(entry.ip, times);
+      }
+    } else if (Array.isArray(state.pairFailureTimes)) {
+      const times = state.pairFailureTimes.filter((at): at is number => typeof at === "number" && Number.isFinite(at)).slice(-PAIR_MAX_FAILURES);
+      if (times.length) this.pairFailureByIp.set(defaultIp, times);
     } else {
       // Stato di prima: un blocco ancora attivo dura fino alla sua scadenza, il contatore vecchio no.
       const lockedUntil = typeof state.pairLockedUntil === "number" ? state.pairLockedUntil : 0;
-      this.pairFailureTimes = lockedUntil > this.now() ? Array.from({ length: PAIR_MAX_FAILURES }, () => lockedUntil - PAIR_WINDOW_MS) : [];
+      if (lockedUntil > this.now()) {
+        this.pairFailureByIp.set(defaultIp, Array.from({ length: PAIR_MAX_FAILURES }, () => lockedUntil - PAIR_WINDOW_MS));
+      }
     }
     this.browsers.clear();
     this.savedSeen.clear();
@@ -315,6 +376,32 @@ export class HttpHub {
       });
       this.savedSeen.set(info.id, raw.lastSeen);
     }
+    this.bridgeTokens.clear();
+    for (const raw of (Array.isArray(state.bridgeTokens) ? state.bridgeTokens : []).slice(-MAX_BRIDGE_TOKENS)) {
+      if (!raw || typeof raw.tokenHash !== "string" || !raw.tokenHash) continue;
+      this.bridgeTokens.set(raw.tokenHash, {
+        tokenHash: raw.tokenHash,
+        browserId: typeof raw.browserId === "string" ? raw.browserId : "",
+        account: typeof raw.account === "string" ? raw.account : "",
+        createdAt: typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : this.now()
+      });
+    }
+    this.consents.length = 0;
+    for (const pending of this.oauth.listPendingRequests(this.now())) {
+      const job: ConsentJob = {
+        type: "consent",
+        requestId: pending.requestId,
+        clientName: pending.clientName,
+        scopes: pending.scopes,
+        redirectHost: pending.redirectHost
+      };
+      if (this.oauth.isCloudResource(pending.resource)) {
+        const target = this.cloudAccountOrSlug(pending.resource);
+        if (target.ok) Object.assign(job, { account: target.key, accountName: accountLabel(target.name), cloud: true });
+      }
+      this.consents.push(job);
+    }
+    this.pendingJobOwner.clear();
     this.dirty = false;
   }
 
@@ -323,16 +410,57 @@ export class HttpHub {
     this.pairExpires = expiresAt;
   }
 
-  /** Tentativi sbagliati ancora nella finestra di 10 minuti (i più vecchi si dimenticano). */
-  private recentPairFailures() {
-    const since = this.now() - PAIR_WINDOW_MS;
-    this.pairFailureTimes = this.pairFailureTimes.filter((at) => at > since);
-    return this.pairFailureTimes;
+  private defaultClientIp() {
+    return this.options.pairMode === "key" || this.options.issuer.startsWith("https://") ? "unknown" : "local";
   }
 
-  /** Fine del blocco in corso, 0 se non c'è: quando il più vecchio degli errori esce dalla finestra. */
-  private pairLockedUntil() {
-    const recent = this.recentPairFailures();
+  /** Solo `cf-connecting-ip` su hub pubblici (mai `x-forwarded-for`), `"local"` in locale. */
+  private clientIp(request: Request) {
+    const header = request.headers.get("cf-connecting-ip")?.trim();
+    if (header) return header.slice(0, 128);
+    return this.defaultClientIp();
+  }
+
+  private setBounded<T>(map: Map<string, T>, key: string, value: T, limit = MAX_RATE_IPS) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > limit) map.delete(map.keys().next().value as string);
+  }
+
+  private pruneWindowMap(map: Map<string, number[]>, windowMs: number) {
+    const since = this.now() - windowMs;
+    for (const [ip, times] of map) {
+      const kept = times.filter((at) => at > since);
+      if (kept.length) map.set(ip, kept);
+      else map.delete(ip);
+    }
+  }
+
+  private allowRate(map: Map<string, number[]>, ip: string, max: number, windowMs = RATE_WINDOW_MS) {
+    this.pruneWindowMap(map, windowMs);
+    const since = this.now() - windowMs;
+    const recent = (map.get(ip) ?? []).filter((at) => at > since);
+    if (recent.length >= max) {
+      this.setBounded(map, ip, recent);
+      return false;
+    }
+    recent.push(this.now());
+    this.setBounded(map, ip, recent);
+    return true;
+  }
+
+  /** Tentativi sbagliati ancora nella finestra di 10 minuti per un IP (i più vecchi si dimenticano). */
+  private recentPairFailures(ip: string) {
+    const since = this.now() - PAIR_WINDOW_MS;
+    const kept = (this.pairFailureByIp.get(ip) ?? []).filter((at) => at > since);
+    if (kept.length) this.pairFailureByIp.set(ip, kept);
+    else this.pairFailureByIp.delete(ip);
+    return kept;
+  }
+
+  /** Fine del blocco in corso per quell'IP, 0 se non c'è: quando il più vecchio degli errori esce dalla finestra. */
+  private pairLockedUntil(ip: string) {
+    const recent = this.recentPairFailures(ip);
     return recent.length >= PAIR_MAX_FAILURES ? recent[recent.length - PAIR_MAX_FAILURES] + PAIR_WINDOW_MS : 0;
   }
 
@@ -416,8 +544,10 @@ export class HttpHub {
       if (mcp) this.traceMcp(request, response);
       return this.withCors(request, response, mcp);
     } catch (error) {
-      const payload = error instanceof Error && error.message === "payload";
-      return this.withCors(request, this.json(payload ? 413 : 500, { error: payload ? "Richiesta troppo grande." : "Errore interno." }), mcp);
+      const message = error instanceof Error ? error.message : "";
+      if (message === "payload") return this.withCors(request, this.json(413, { error: "Richiesta troppo grande." }), mcp);
+      if (message === "bad_json") return this.withCors(request, this.json(400, { error: "JSON non valido." }), mcp);
+      return this.withCors(request, this.json(500, { error: "Errore interno." }), mcp);
     }
   }
 
@@ -458,7 +588,10 @@ export class HttpHub {
     }
     if (request.method === "POST" && url.pathname === "/register") {
       return this.exclusive(async () => {
-        const created = this.oauth.register(JSON.parse(await this.readBody(request) || "{}"));
+        if (!this.allowRate(this.registerHits, this.clientIp(request), REGISTER_RATE_MAX)) {
+          return this.json(429, { error: "Troppe registrazioni da questo indirizzo. Attendi un minuto." });
+        }
+        const created = this.oauth.register(await this.readJson(request));
         if (!created.ok) return this.json(created.status, { error: created.error });
         await this.markDirty();
         return this.json(201, {
@@ -474,6 +607,9 @@ export class HttpHub {
     }
     if (request.method === "GET" && url.pathname === "/authorize") {
       return this.exclusive(async () => {
+        if (!this.allowRate(this.authorizeHits, this.clientIp(request), AUTHORIZE_RATE_MAX)) {
+          return this.html(429, this.messagePage("Troppe richieste di accesso da questo indirizzo. Attendi un minuto."));
+        }
         const begun = this.oauth.beginAuthorization(url.searchParams);
         // Il consenso nuovo può aver preso il posto di uno vecchio dello stesso client: fuori dalla coda.
         this.dropStaleConsents();
@@ -494,6 +630,7 @@ export class HttpHub {
         }
         this.consents.push(job);
         this.claim();
+        await this.markDirty();
         const secure = this.options.secureCookies ? "; Secure" : "";
         const cloud = job.cloud ? { requestId: begun.requestId, code: consentCode(begun.requestId) } : undefined;
         return this.html(200, this.authorizePage(begun.clientName, job.accountName, cloud), {
@@ -526,8 +663,8 @@ export class HttpHub {
     // l'accesso. Il permesso stesso è la prova: l'hub lo prova sul database prima di emettere il codice
     // (fuori dalla coda dell'hub, che serve anche i browser collegati), poi decide.
     if (request.method === "POST" && url.pathname === "/oauth/decide-cloud") {
-      const body = JSON.parse(await this.readBody(request) || "{}") as { requestId?: unknown; approve?: unknown; scopes?: unknown; cloud?: unknown };
-      const requestId = isRequestId(body.requestId) ? body.requestId : "";
+      const body = (await this.readJson(request)) as { requestId?: unknown; approve?: unknown; scopes?: unknown; cloud?: unknown };
+      const requestId = isRequestId(body?.requestId) ? body.requestId : "";
       const pending = requestId ? this.oauth.pendingConsent(requestId) : null;
       if (!pending || !this.oauth.isCloudResource(pending.resource) || !this.options.cloud) {
         return this.json(404, { error: "Richiesta di collegamento scaduta o non trovata. Ripeti il collegamento dall'assistente." });
@@ -536,14 +673,9 @@ export class HttpHub {
       const approve = body.approve === true;
       let cloud: CloudGrantRecord | undefined;
       if (approve) {
-        const raw = isRecord(body.cloud) ? body.cloud : {};
-        if (typeof raw.secret !== "string" || !/^[0-9a-f]{64}$/.test(raw.secret) || !isTimeZone(raw.timeZone)) {
-          return this.json(400, { error: "Permesso cloud mancante o non valido: fai l'accesso al tuo account in StudyOS e riprova." });
-        }
-        cloud = { secret: raw.secret, timeZone: raw.timeZone };
-        const checked = this.options.cloud.verify ? await this.options.cloud.verify(cloud) : "ok";
-        if (checked === "revoked") return this.json(403, { error: "Il permesso cloud non è valido o è stato revocato. Riprova." });
-        if (checked === "offline") return this.json(503, { error: "Il cloud di StudyOS non risponde. Riprova tra poco." });
+        const verified = await this.verifyCloudGrant(body.cloud, pending.resource);
+        if (!verified.ok) return this.json(verified.status, { error: verified.error });
+        cloud = verified.cloud;
       }
       const scopes = Array.isArray(body.scopes) ? body.scopes.filter((scope): scope is string => typeof scope === "string") : [];
       return this.exclusive(async () => {
@@ -559,7 +691,7 @@ export class HttpHub {
       const requestId = this.cookie(request, "studyos_oauth");
       const result = requestId ? this.oauth.resultFor(requestId) : null;
       if (result?.state === "ready") {
-        return new Response(null, { status: 302, headers: { location: result.redirectTo, "cache-control": "no-store", "set-cookie": "studyos_oauth=; HttpOnly; Path=/; Max-Age=0" } });
+        return new Response(null, { status: 302, headers: { location: result.redirectTo, "cache-control": "no-store", "set-cookie": this.clearOauthCookie() } });
       }
       if (result?.state === "pending") {
         // Tornati senza decidere (per esempio «Indietro»): la stessa pagina, che continua ad aspettare.
@@ -576,7 +708,7 @@ export class HttpHub {
       const result = requestId ? this.oauth.resultFor(requestId) : null;
       if (!requestId || !result) return this.json(200, { state: "missing" });
       if (result.state === "ready") {
-        return this.json(200, result, { "set-cookie": "studyos_oauth=; HttpOnly; Path=/; Max-Age=0" });
+        return this.json(200, result, { "set-cookie": this.clearOauthCookie() });
       }
       const pending = this.oauth.pendingConsent(requestId);
       const cloud = Boolean(pending && this.oauth.isCloudResource(pending.resource));
@@ -589,7 +721,10 @@ export class HttpHub {
       return this.exclusive(async () => {
         const form = await this.readForm(request);
         const exchanged = await this.oauth.exchange(form);
-        if (!exchanged.ok) return this.json(exchanged.status, { error: exchanged.error });
+        if (!exchanged.ok) {
+          if (exchanged.revokedFamily) await this.markDirty();
+          return this.json(exchanged.status, { error: exchanged.error });
+        }
         await this.markDirty();
         return this.json(200, exchanged.body);
       });
@@ -604,15 +739,17 @@ export class HttpHub {
     }
     if (request.method === "POST" && url.pathname === "/pair") {
       return this.exclusive(async () => {
-        const body = JSON.parse(await this.readBody(request) || "{}") as { code?: string };
+        const body = (await this.readJson(request)) as { code?: string };
+        const ip = this.clientIp(request);
         const code = this.options.pairMode === "key"
-          ? (body.code ?? "").trim()
-          : (body.code ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-        // Finestra scorrevole: 8 errori negli ultimi 10 minuti bloccano; i tentativi rifiutati
-        // durante il blocco non contano, così il blocco finisce da solo.
-        if (this.recentPairFailures().length >= PAIR_MAX_FAILURES) return this.json(429, { error: "Troppi tentativi. Attendi qualche minuto." });
+          ? (typeof body?.code === "string" ? body.code : "").trim()
+          : (typeof body?.code === "string" ? body.code : "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+        // Finestra scorrevole per IP: 8 errori negli ultimi 10 minuti bloccano solo quell'IP;
+        // i tentativi rifiutati durante il blocco non contano, così il blocco finisce da solo.
+        const recent = this.recentPairFailures(ip);
+        if (recent.length >= PAIR_MAX_FAILURES) return this.json(429, { error: "Troppi tentativi. Attendi qualche minuto." });
         if (!this.pairAccepts(code)) {
-          this.pairFailureTimes = [...this.recentPairFailures(), this.now()].slice(-PAIR_MAX_FAILURES);
+          this.setBounded(this.pairFailureByIp, ip, [...recent, this.now()].slice(-PAIR_MAX_FAILURES));
           await this.markDirty();
           const error = this.options.pairMode === "key"
             ? "Chiave non valida."
@@ -620,75 +757,142 @@ export class HttpHub {
           return this.json(401, { error });
         }
         if (this.options.pairMode === "code") this.pairCode = "";
-        this.pairFailureTimes = [];
+        this.pairFailureByIp.delete(ip);
+        const token = randomToken(32);
+        const tokenHash = await sha256Base64Url(token);
+        this.setBounded(this.bridgeTokens, tokenHash, { tokenHash, browserId: "", account: "", createdAt: this.now() }, MAX_BRIDGE_TOKENS);
         await this.markDirty();
-        // Segreto di questo browser: approva e revoca i suoi consensi. L'hub non lo conserva.
-        return this.json(200, { token: this.bridgeToken, secret: randomToken(32) });
+        // Token unico per browser e segreto di approvazione/revoca. L'hub salva solo gli hash.
+        return this.json(200, { token, secret: randomToken(32) });
       });
     }
     if (request.method === "POST" && (url.pathname === "/bridge/poll" || url.pathname === "/bridge/heartbeat" || url.pathname === "/bridge/forget" || url.pathname === "/bridge/result" || url.pathname === "/bridge/secret" || url.pathname === "/oauth/decide" || url.pathname === "/oauth/revoke")) {
-      const body = JSON.parse(await this.readBody(request) || "{}") as { token?: string; id?: string; result?: AgentCallResult; requestId?: string; approve?: boolean; scopes?: string[]; browser?: unknown; cloud?: unknown; scope?: unknown; secret?: unknown };
+      const parsedBody = await this.readJson(request);
+      const body = (isRecord(parsedBody) ? parsedBody : {}) as { token?: string; id?: string; result?: AgentCallResult; requestId?: string; approve?: boolean; scopes?: string[]; browser?: unknown; cloud?: unknown; scope?: unknown; secret?: unknown };
       const site = siteFromOrigin(origin);
       const asksWork = url.pathname === "/bridge/poll" || url.pathname === "/bridge/heartbeat";
-      const allowed = await this.exclusive(async () => {
-        if (!this.bridgeAuthorized(body.token ?? "")) return null;
-        this.lastSeen = this.now();
-        if (site === "published") this.publishedSeen = this.now();
-        if (!asksWork) return { account: "" };
-        const touched = this.touchBrowser(body.browser, site);
-        if (touched.save) await this.markDirty();
-        return { account: touched.account };
+      const isForget = url.pathname === "/bridge/forget";
+      const tokenStr = typeof body.token === "string" ? body.token : "";
+      const info = parseBrowserInfo(body.browser);
+      const access = await this.exclusive(async (): Promise<{ status: number; error: string } | { auth: BridgeAuth; account: string; owner: string }> => {
+        const auth = await this.resolveBridgeAuth(tokenStr);
+        if (!auth) return { status: 401, error: "Collegamento non riconosciuto." };
+        if (auth.kind === "browser") {
+          const record = auth.record;
+          if ((asksWork || isForget) && info) {
+            if (record.browserId && record.browserId !== info.id) {
+              return { status: 403, error: "Token non valido per questo browser." };
+            }
+            if (!record.browserId && isForget && this.isBrowserOwnedByOtherToken(info.id, record.tokenHash)) {
+              return { status: 403, error: "Token non valido per questo browser." };
+            }
+            if (record.browserId && info.name !== undefined) {
+              const nextKey = accountKeyOf(info.name);
+              if (nextKey && nextKey !== record.account && this.accountUsedByOtherBrowser(nextKey, info.id)) {
+                return { status: 403, error: "Nome account già collegato a un altro browser." };
+              }
+            }
+          }
+        }
+        if (!isForget) {
+          this.lastSeen = this.now();
+          if (site === "published") this.publishedSeen = this.now();
+        }
+        if (!asksWork) {
+          const owner = auth.kind === "browser" ? (auth.record.browserId || `token:${auth.record.tokenHash}`) : "";
+          const account = auth.kind === "browser" ? auth.record.account : "";
+          return { auth, account, owner };
+        }
+        const effectiveBrowser = auth.kind === "browser" && !info && auth.record.browserId
+          ? { id: auth.record.browserId, ...(auth.record.account ? { name: this.browsers.get(auth.record.browserId)?.label } : {}) }
+          : body.browser;
+        const touched = this.touchBrowser(effectiveBrowser, site);
+        let save = touched.save;
+        if (auth.kind === "browser") {
+          if (info && !auth.record.browserId) {
+            auth.record.browserId = info.id;
+            save = true;
+          }
+          if (touched.account !== auth.record.account && (info?.name !== undefined || !auth.record.account)) {
+            auth.record.account = touched.account;
+            save = true;
+          }
+        }
+        if (save) await this.markDirty();
+        const owner = auth.kind === "browser" ? (auth.record.browserId || `token:${auth.record.tokenHash}`) : "";
+        return { auth, account: auth.kind === "browser" ? auth.record.account : touched.account, owner };
       });
-      if (!allowed) return this.json(401, { error: "Collegamento non riconosciuto." });
+      if ("status" in access) return this.json(access.status, { error: access.error });
       if (url.pathname === "/bridge/heartbeat") return this.json(200, { ok: true });
       // Browser collegato prima dei segreti: ne riceve uno con il token del ponte, senza la chiave.
       // Un segreto nuovo non apre niente: vale solo per i consensi che approverà.
       if (url.pathname === "/bridge/secret") return this.json(200, { secret: randomToken(32) });
-      if (url.pathname === "/bridge/forget") {
+      if (isForget) {
         // Il browser si scollega: il suo account sparisce dalle scelte se non ha altri browser.
-        const info = parseBrowserInfo(body.browser);
         await this.exclusive(async () => {
-          if (!info || !this.browsers.delete(info.id)) return;
-          this.savedSeen.delete(info.id);
-          await this.markDirty();
+          let changed = false;
+          if (access.auth.kind === "browser") {
+            const targetId = info?.id || access.auth.record.browserId;
+            if (targetId && this.browsers.delete(targetId)) {
+              this.savedSeen.delete(targetId);
+              changed = true;
+            }
+            if (this.bridgeTokens.delete(access.auth.record.tokenHash)) changed = true;
+          } else if (info && this.browsers.delete(info.id)) {
+            this.savedSeen.delete(info.id);
+            changed = true;
+          }
+          if (changed) await this.markDirty();
         });
         return this.json(200, { ok: true });
       }
       if (url.pathname === "/bridge/result") {
         if (!body.id || !body.result) return this.json(400, { error: "Manca l'esito." });
-        await this.exclusive(async () => {
+        const resultStatus = await this.exclusive(async () => {
+          if (access.auth.kind === "browser") {
+            const jobOwner = this.pendingJobOwner.get(body.id ?? "");
+            if (jobOwner !== access.owner) return 403;
+          }
           this.settle(body.id ?? "", body.result as AgentCallResult);
           await this.markDirty();
+          return 200;
         });
+        if (resultStatus === 403) return this.json(403, { error: "Azione non assegnata a questo browser." });
         return this.json(200, { ok: true });
       }
       if (url.pathname === "/oauth/decide") {
-        return this.exclusive(async () => {
-          const pending = this.oauth.pendingConsent(body.requestId ?? "");
-          let cloud: CloudGrantRecord | undefined;
-          if (pending && this.oauth.isCloudResource(pending.resource) && body.approve === true) {
-            // Il permesso cloud creato dall'app con «Consenti»: segreto di 64 caratteri esadecimali e fuso del browser.
-            const raw = isRecord(body.cloud) ? body.cloud : {};
-            if (typeof raw.secret !== "string" || !/^[0-9a-f]{64}$/.test(raw.secret) || !isTimeZone(raw.timeZone)) {
-              return this.json(400, { error: "Permesso cloud mancante o non valido: fai l'accesso al tuo account in StudyOS e riprova." });
+        const requestId = typeof body.requestId === "string" ? body.requestId : "";
+        const pending = this.oauth.pendingConsent(requestId);
+        let cloud: CloudGrantRecord | undefined;
+        if (pending && this.oauth.isCloudResource(pending.resource) && body.approve === true) {
+          if (access.auth.kind === "browser" && access.auth.record.account) {
+            const target = this.cloudAccount(pending.resource);
+            if (target.ok && target.key !== access.auth.record.account) {
+              return this.json(403, { error: "Non puoi approvare un connettore remoto di un altro account." });
             }
-            cloud = { secret: raw.secret, timeZone: raw.timeZone };
           }
+          const verified = await this.verifyCloudGrant(body.cloud, pending.resource);
+          if (!verified.ok) return this.json(verified.status, { error: verified.error });
+          cloud = verified.cloud;
+        }
+        return this.exclusive(async () => {
           // Il segreto del browser che decide lega a lui la concessione; un'app di prima non lo manda.
           if (body.secret !== undefined && !isBrowserSecret(body.secret)) return this.json(400, { error: "Segreto del browser non valido: ricarica la pagina e riprova." });
           const approver = isBrowserSecret(body.secret) ? await sha256Base64Url(body.secret) : undefined;
-          const decided = this.oauth.decide(body.requestId ?? "", body.approve === true, body.scopes ?? [], undefined, cloud, approver);
+          const decided = this.oauth.decide(requestId, body.approve === true, body.scopes ?? [], undefined, cloud, approver);
           if (!decided.ok) return this.json(400, { error: decided.error });
+          this.dropStaleConsents();
           await this.markDirty();
           return this.json(200, { ok: true });
         });
       }
       if (url.pathname === "/oauth/revoke") {
         return this.exclusive(async () => {
-          // "all" scollega gli assistenti di tutti (dopo la conferma nell'app). Senza scope solo quelli
-          // approvati con il segreto di questo browser, "cloud" solo i suoi remoti. Il nome del profilo
-          // non conta: chiunque può dichiararlo. Senza segreto (app di prima) non si tocca niente.
+          // "all" scollega gli assistenti di tutti (solo token legacy di hub locale, mai token di singolo browser).
           if (body.scope === "all") {
+            if (access.auth.kind === "browser") {
+              return this.json(403, { error: "Il token di un singolo browser non può revocare gli accessi di tutti." });
+            }
             this.oauth.revokeAll();
             this.dropStaleConsents();
             await this.markDirty();
@@ -704,7 +908,7 @@ export class HttpHub {
           return this.json(200, { ok: true, scope: cloudOnly ? "cloud" : "browser", ...result });
         });
       }
-      const job = await this.poll(site, allowed.account);
+      const job = await this.poll(site, access.account, access.owner);
       return this.json(200, job ?? { type: "idle" });
     }
     if (url.pathname === AGENT_MCP_PATH || url.pathname === "/") return this.mcp(request, url, null);
@@ -719,8 +923,15 @@ export class HttpHub {
     const json = request.headers.get("content-type")?.includes("application/json") ?? false;
     const form = new URLSearchParams(json ? "" : raw);
     if (json) {
-      const parsed = JSON.parse(raw || "{}") as Record<string, unknown>;
-      for (const [key, value] of Object.entries(parsed)) if (typeof value === "string") form.set(key, value);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw || "{}");
+      } catch {
+        throw new Error("bad_json");
+      }
+      if (isRecord(parsed)) {
+        for (const [key, value] of Object.entries(parsed)) if (typeof value === "string") form.set(key, value);
+      }
     }
     const basic = /^Basic\s+(.+)$/i.exec(request.headers.get("authorization") ?? "");
     if (basic && !form.get("client_id")) {
@@ -791,7 +1002,7 @@ export class HttpHub {
     const url = new URL(request.url);
     console.log(JSON.stringify({
       studyos: "mcp",
-      path: url.pathname,
+      path: cloudPathOf(url.pathname) ? "/u/:slug/mcp" : url.pathname,
       http: request.method,
       status: response.status,
       protocol: request.headers.get("mcp-protocol-version") ?? "",
@@ -844,6 +1055,7 @@ export class HttpHub {
     const index = this.calls.findIndex((item) => item.id === id);
     if (index >= 0) this.calls.splice(index, 1);
     this.open.delete(id);
+    this.pendingJobOwner.delete(id);
     const finish = this.finishers.get(id);
     if (finish) {
       this.finishers.delete(id);
@@ -894,19 +1106,20 @@ export class HttpHub {
     return dropped > 0;
   }
 
-  /** Richieste di consenso scadute, sostituite o revocate: non vanno più consegnate. */
+  /** Richieste di consenso scadute, sostituite, già decise o revocate: non vanno più consegnate. */
   private dropStaleConsents() {
     for (let index = this.consents.length - 1; index >= 0; index -= 1) {
-      if (!this.oauth.pendingConsent(this.consents[index].requestId)) this.consents.splice(index, 1);
+      const pending = this.oauth.pendingConsent(this.consents[index].requestId);
+      if (!pending || pending.decided) this.consents.splice(index, 1);
     }
   }
 
-  private async poll(site: BridgeSite, account: string): Promise<Job | null> {
+  private async poll(site: BridgeSite, account: string, owner = ""): Promise<Job | null> {
     let resolveJob: (job: Job | null) => void = () => undefined;
     const done = new Promise<Job | null>((resolve) => {
       resolveJob = resolve;
     });
-    const entry: Waiter = { site, account, active: true, resolve: (job) => resolveJob(job), timer: null };
+    const entry: Waiter = { site, account, owner, active: true, resolve: (job) => resolveJob(job), timer: null };
     await this.exclusive(async () => {
       this.lastSeen = this.now();
       if (site === "published") this.publishedSeen = this.now();
@@ -960,6 +1173,7 @@ export class HttpHub {
     chosen.active = false;
     if (chosen.timer) clearTimeout(chosen.timer);
     this.removeWaiter(chosen);
+    if (job.type === "call" && chosen.owner) this.pendingJobOwner.set(job.id, chosen.owner);
     chosen.resolve(job);
   }
 
@@ -976,8 +1190,61 @@ export class HttpHub {
     return Boolean(this.pairCode) && this.now() <= this.pairExpires && timingSafeEqual(code, this.pairCode);
   }
 
-  private bridgeAuthorized(token: string) {
-    return Boolean(token) && timingSafeEqual(token, this.bridgeToken);
+  private async resolveBridgeAuth(token: string): Promise<BridgeAuth | null> {
+    if (!token) return null;
+    if (timingSafeEqual(token, this.bridgeToken)) return { kind: "legacy" };
+    const record = this.bridgeTokens.get(await sha256Base64Url(token));
+    return record ? { kind: "browser", record } : null;
+  }
+
+  private accountUsedByOtherBrowser(key: string, selfId: string) {
+    for (const browser of this.browsers.values()) {
+      if (browser.id !== selfId && browser.key === key) return true;
+    }
+    return false;
+  }
+
+  private isBrowserOwnedByOtherToken(browserId: string, selfTokenHash: string) {
+    for (const record of this.bridgeTokens.values()) {
+      if (record.tokenHash !== selfTokenHash && record.browserId === browserId) return true;
+    }
+    return false;
+  }
+
+  private async verifyCloudGrant(rawCloud: unknown, resource: string): Promise<{ ok: true; cloud: CloudGrantRecord } | { ok: false; status: number; error: string }> {
+    const raw = isRecord(rawCloud) ? rawCloud : {};
+    if (typeof raw.secret !== "string" || !/^[0-9a-f]{64}$/.test(raw.secret) || !isTimeZone(raw.timeZone)) {
+      return { ok: false, status: 400, error: "Permesso cloud mancante o non valido: fai l'accesso al tuo account in StudyOS e riprova." };
+    }
+    const cloud: CloudGrantRecord = { secret: raw.secret, timeZone: raw.timeZone };
+    const checked = this.options.cloud?.verify ? await this.options.cloud.verify(cloud) : "ok";
+    if (checked === "revoked") return { ok: false, status: 403, error: "Il permesso cloud non è valido o è stato revocato. Riprova." };
+    if (checked === "offline") return { ok: false, status: 503, error: "Il cloud di StudyOS non risponde. Riprova tra poco." };
+    if (typeof checked === "object" && checked.status === "ok" && checked.accountSlug) {
+      const expectedSlug = cloudSlugOf(resource);
+      const matched = expectedSlug === checked.accountSlug
+        || (checked.accountName
+          ? chooseAccount([{ key: accountKeyOf(checked.accountName), name: checked.accountName, connected: true }], expectedSlug.replace(/-/g, " ")).ok
+          : false);
+      if (!matched) {
+        return { ok: false, status: 403, error: "Questo permesso cloud appartiene a un altro account rispetto all'indirizzo del connettore." };
+      }
+    }
+    return { ok: true, cloud };
+  }
+
+  private clearOauthCookie() {
+    const secure = this.options.secureCookies ? "; Secure" : "";
+    return `studyos_oauth=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
+  }
+
+  private isLoopbackHub() {
+    try {
+      const host = new URL(this.options.issuer).hostname;
+      return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+    } catch {
+      return false;
+    }
   }
 
   /** Account dell'indirizzo di un connettore remoto, con la stessa regola dei nomi in chat. */
@@ -1118,15 +1385,48 @@ export class HttpHub {
   private cookie(request: Request, name: string) {
     const header = request.headers.get("cookie") ?? "";
     const match = header.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
-    return match ? decodeURIComponent(match.slice(name.length + 1)) : "";
+    if (!match) return "";
+    try {
+      return decodeURIComponent(match.slice(name.length + 1));
+    } catch {
+      return "";
+    }
   }
 
   private async readBody(request: Request) {
     const declared = Number(request.headers.get("content-length") ?? "0");
     if (Number.isFinite(declared) && declared > BODY_LIMIT) throw new Error("payload");
-    const text = await request.text();
-    if (text.length > BODY_LIMIT) throw new Error("payload");
-    return text;
+    if (!request.body) return "";
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    let total = 0;
+    let out = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > BODY_LIMIT) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error("payload");
+        }
+        out += decoder.decode(value, { stream: true });
+      }
+      out += decoder.decode();
+      return out;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private async readJson(request: Request): Promise<unknown> {
+    const raw = await this.readBody(request);
+    if (!raw) return {};
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new Error("bad_json");
+    }
   }
 
   private async markDirty() {
@@ -1160,7 +1460,7 @@ export class HttpHub {
     const headers = new Headers(response.headers);
     headers.set("access-control-allow-origin", origin);
     headers.set("vary", "Origin");
-    headers.set("access-control-allow-private-network", "true");
+    if (this.isLoopbackHub()) headers.set("access-control-allow-private-network", "true");
     // Un client MCP nel browser deve poter leggere la sfida OAuth e la versione del protocollo.
     headers.set("access-control-expose-headers", "www-authenticate, mcp-protocol-version, mcp-session-id");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
@@ -1168,18 +1468,18 @@ export class HttpHub {
 
   private preflight(request: Request, mcp: boolean) {
     const origin = request.headers.get("origin");
-    // Intestazioni standard MCP più le Mcp-Param-* dei tool: si rimandano quelle chieste, se sono nomi validi.
+    // Intestazioni standard MCP più le Mcp-Param-* dei tool (elenco consentito, niente eco libero).
     const asked = (request.headers.get("access-control-request-headers") ?? "")
       .split(",")
       .map((item) => item.trim().toLowerCase())
-      .filter((item) => /^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(item));
-    const allowed = new Set(["authorization", "content-type", "accept", "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id", "last-event-id", ...asked]);
+      .filter((item) => (BASE_ALLOWED_HEADERS as readonly string[]).includes(item) || /^mcp-param-[a-z0-9_-]{1,64}$/.test(item));
+    const allowed = new Set([...BASE_ALLOWED_HEADERS, ...asked]);
     const headers = new Headers({
       "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
       "access-control-allow-headers": [...allowed].join(", "),
-      "access-control-allow-private-network": "true",
       "access-control-max-age": "600"
     });
+    if (this.isLoopbackHub()) headers.set("access-control-allow-private-network", "true");
     if (origin && this.options.allowOrigin(origin, mcp)) {
       headers.set("access-control-allow-origin", origin);
       headers.set("vary", "Origin");

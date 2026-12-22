@@ -44,6 +44,24 @@ import { safeCssColor } from "./sharing";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
+const splitUnescapedCommas = (value: string): string[] => {
+  const out: string[] = [];
+  let current = "";
+  let backslashes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === "," && backslashes % 2 === 0) {
+      out.push(current);
+      current = "";
+      backslashes = 0;
+      continue;
+    }
+    current += ch;
+    backslashes = ch === "\\" ? backslashes + 1 : 0;
+  }
+  out.push(current);
+  return out;
+};
 const MAX_EVENTS = 2000;
 /** Giorni esclusi o modificati letti per una serie, e in tutto il file: oltre, il file è sospetto. */
 const MAX_ROWS_PER_SERIES = 1000;
@@ -1286,7 +1304,8 @@ export const buildIcs = ({ events, exams, tasks, subjects, categoryLabel, now = 
 
   for (const exam of exams) {
     if (!isRecord(exam) || exam.archived) continue;
-    const startMs = Date.parse(exam.date);
+    const civil = isCivilDate(exam.date) ? parseCivil(exam.date) : null;
+    const startMs = civil ? zonedToUtc([civil.year, civil.month, civil.day, 0, 0, 0], exportZone).getTime() : Date.parse(exam.date);
     if (Number.isNaN(startMs)) continue;
     const parts = utcToZonedParts(startMs, exportZone);
     const timing: Timing = {
@@ -1303,10 +1322,15 @@ export const buildIcs = ({ events, exams, tasks, subjects, categoryLabel, now = 
 
   for (const task of tasks) {
     if (!isRecord(task) || !task.dueDate || task.status === "done" || task.status === "archived") continue;
-    const dueMs = Date.parse(task.dueDate);
-    if (Number.isNaN(dueMs)) continue;
+    let date: string | null = null;
+    if (isCivilDate(task.dueDate)) {
+      date = task.dueDate;
+    } else {
+      const dueMs = Date.parse(task.dueDate);
+      if (!Number.isNaN(dueMs)) date = civilDateOf(dueMs);
+    }
+    if (!date) continue;
     // Il giorno che l'app mostra: quello del dispositivo (le attività non hanno un fuso).
-    const date = civilDateOf(dueMs);
     vevent(`${task.id}@studyos`, [
       `DTSTART;VALUE=DATE:${civilStamp(date)}`,
       `DTEND;VALUE=DATE:${civilStamp(civilAddDays(date, 1))}`,
@@ -1712,7 +1736,7 @@ export const parseIcs = (text: string, options: IcsParseOptions = {}): IcsParseR
       const description = unescapeText(propOf(vevent, "DESCRIPTION")?.value ?? "").trim();
       const color = colorFromIcs(propOf(vevent, "X-STUDYOS-COLOR")?.value, propOf(vevent, "COLOR")?.value);
       const categories = propsOf(vevent, "CATEGORIES")
-        .flatMap((property) => property.value.split(/(?<!\\),/))
+        .flatMap((property) => splitUnescapedCommas(property.value))
         .map((value) => unescapeText(value).trim())
         .filter(Boolean);
 

@@ -77,7 +77,7 @@ export const startPushSessionGuard = (
     const userId = state.session?.user.id ?? null;
     if (userId === lastUserId) return;
     lastUserId = userId;
-    if (userId) void writeAccount(userId).catch(() => undefined);
+    void writeAccount(userId).catch(() => undefined);
     const granted = typeof Notification !== "undefined" && Notification.permission === "granted";
     if (!granted && !hasState()) return;
     void load()

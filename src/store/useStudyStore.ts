@@ -65,7 +65,7 @@ import { recordedSubjectIds } from "../lib/grades";
 import { collectionTable, dataTables, db, readSnapshotFromDb } from "../lib/db";
 import { decryptWithKey, deriveVaultKey, encryptWithKey, makePassphraseVerifier, verifyPassphrase } from "../lib/crypto";
 import { checkNewFile, withStoredFile } from "../lib/attachments";
-import { forgetKeysOnLock, clearLocalFiles, forgetMaterialFile, ingestEmbeddedFiles, saveLocalFile, sealLocalFiles, unsealLocalFiles } from "../lib/attachmentFiles";
+import { forgetKeysOnLock, clearLocalFiles, deleteLocalFiles, forgetMaterialFile, ingestEmbeddedFiles, saveLocalFile, sealLocalFiles, unsealLocalFiles } from "../lib/attachmentFiles";
 import { normalizeTaskPatch, taskStatusTransitionPatch } from "../lib/taskTimer";
 import {
   COLLECTIONS,
@@ -84,6 +84,7 @@ import {
   configurePersistence,
   hasVaultKey,
   isPersisted,
+  isPersistenceHalted,
   markRemoteApplied,
   persistedCollections,
   requestPersist,
@@ -519,12 +520,54 @@ const commit = async () => {
   }
 };
 
+const DENSITIES: Record<UserSettings["density"], true> = { comfortable: true, compact: true };
+const INITIAL_VIEWS: Record<UserSettings["initialView"], true> = {
+  last: true,
+  dashboard: true,
+  calendar: true,
+  tasks: true,
+  study: true,
+  subjects: true,
+  exams: true,
+  career: true,
+  materials: true,
+  goals: true,
+  stats: true,
+  barb: true,
+  groups: true,
+  sharing: true,
+  learn: true,
+  settings: true
+};
+
+const sanitizeSettingsPatch = (patch: Partial<UserSettings>): Partial<UserSettings> => {
+  const next: Partial<UserSettings> = { ...patch };
+  if ("themeMode" in next) {
+    const { themeMode } = validLook({ themeMode: next.themeMode });
+    if (themeMode) next.themeMode = themeMode;
+    else delete next.themeMode;
+  }
+  if ("palette" in next) {
+    const { palette } = validLook({ palette: next.palette });
+    if (palette) next.palette = palette;
+    else delete next.palette;
+  }
+  if ("density" in next && !(typeof next.density === "string" && Object.hasOwn(DENSITIES, next.density))) {
+    delete next.density;
+  }
+  if ("initialView" in next && !(typeof next.initialView === "string" && Object.hasOwn(INITIAL_VIEWS, next.initialView))) {
+    delete next.initialView;
+  }
+  return next;
+};
+
 // Ogni modifica porta l'ora: tra due schede vince lo stato più recente (vedi settleStudyTimer). Mai
 // prima dello stato attuale: l'ha potuto scrivere un altro dispositivo, o l'assistente remoto, con
 // l'orologio avanti, e una modifica fatta qui subito dopo deve comunque vincere (src/lib/timerCloud.ts).
-const setTimerState = (set: (partial: Partial<StoreState>) => void, timer: TimerState) => {
+const setTimerState = (set: (partial: Partial<StoreState>) => void, timer: TimerState, options?: { changedAt?: number }) => {
+  if (isPersistenceHalted()) return;
   const current = useStudyStore.getState().timer.changedAt ?? 0;
-  const stamped = { ...timer, changedAt: Math.max(Date.now(), Math.floor(current) + 1) };
+  const stamped = { ...timer, changedAt: options?.changedAt ?? Math.max(Date.now(), Math.floor(current) + 1) };
   saveTimer(stamped);
   set({ timer: stamped });
 };
@@ -650,6 +693,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
    * togliendo il vault: dati persi (revisione A6). Ora il secondo passo è rifiutato con un messaggio.
    */
   let vaultOp = false;
+  let initGeneration = 0;
   const vaultStep = async <T,>(busyMessage: string, run: () => Promise<T>): Promise<T> => {
     if (vaultOp) throw new Error(busyMessage);
     vaultOp = true;
@@ -686,6 +730,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
       }
       fileKey = key;
     }
+    if (!unlocked && (get().locked || !hasVaultKey())) throw new Error(VAULT_BUSY_TEXT.interrupted);
     // Prima di togliere il vault: i file dei materiali tornano in chiaro con la sua chiave. Dopo,
     // senza il record del vault (il suo salt), non si potrebbero più decifrare.
     await unsealLocalFiles(fileKey);
@@ -700,20 +745,27 @@ export const useStudyStore = create<StudyState>((set, get) => {
     };
     await runExclusive(async () => {
       // Bloccato durante l'attesa (file, salvataggio): memoria e stato salvato sono vuoti e la sola
-      // copia è quella cifrata. Si rifiuta prima di scrivere: il vault resta, i file si ricifrano allo
-      // sblocco (sealLocalFiles).
-      if (!unlocked && (get().locked || !hasVaultKey())) throw new Error(VAULT_BUSY_TEXT.interrupted);
+      // copia è quella cifrata. Si rifiuta prima di scrivere: il vault resta, i file si ricifrano.
+      if (!unlocked && (get().locked || !hasVaultKey())) {
+        await sealLocalFiles(fileKey).catch(() => undefined);
+        throw new Error(VAULT_BUSY_TEXT.interrupted);
+      }
       const collections = unlocked ?? persistedCollections();
-      await db.transaction("rw", [db.settings, db.vault, ...dataTables], async () => {
-        await db.settings.put(settings);
-        for (const key of COLLECTIONS) {
-          const table = collectionTable(key);
-          await table.clear();
-          const items = collections[key] as unknown as SyncableEntity[];
-          if (items.length) await table.bulkPut(items);
-        }
-        await db.vault.clear();
-      });
+      try {
+        await db.transaction("rw", [db.settings, db.vault, ...dataTables], async () => {
+          await db.settings.put(settings);
+          for (const key of COLLECTIONS) {
+            const table = collectionTable(key);
+            await table.clear();
+            const items = collections[key] as unknown as SyncableEntity[];
+            if (items.length) await table.bulkPut(items);
+          }
+          await db.vault.clear();
+        });
+      } catch (error) {
+        await sealLocalFiles(fileKey).catch(() => undefined);
+        throw error;
+      }
       // Nello stesso passo, prima di qualunque salvataggio in coda: da qui si scrive in chiaro.
       sessionPassphrase = undefined;
       setVaultSession(false, null);
@@ -742,18 +794,22 @@ export const useStudyStore = create<StudyState>((set, get) => {
     timerReview: false,
 
     init: async () => {
+      const gen = ++initGeneration;
       set({ loading: true, error: undefined });
       // Scheda rimasta sulla guardia (activeTab.ts) e poi diventata attiva: il timer letto all'apertura
       // della pagina può essere vecchio; quello su disco (anche avviato nell'altra scheda) vince.
       get().reloadStudyTimer();
       try {
         const savedSettings = await db.settings.get("settings");
+        if (gen !== initGeneration) return;
         const settings = savedSettings ? upgradeSettings(savedSettings) : defaultSettings();
         if (!savedSettings || savedSettings.schemaVersion !== settings.schemaVersion) {
           // Impostazioni mancanti NON implicano workspace vuoto: i dati esistenti restano.
           await db.settings.put(settings);
+          if (gen !== initGeneration) return;
         }
         const vault = await db.vault.get("main");
+        if (gen !== initGeneration) return;
 
         if (settings.security.mode === "vault" && vault) {
           setPersistenceSuspended(true);
@@ -772,6 +828,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
         // Nota: la vecchia "pulizia mock legacy" cancellava a ogni avvio materie/task/tag
         // dell'utente con nomi comuni (es. "Economia", tag "urgente") e tutti i widget. Rimossa.
         const snapshot = applySnapshot(await readSnapshotFromDb());
+        if (gen !== initGeneration) return;
 
         setVaultSession(false, null);
         setPersistenceSuspended(false);
@@ -789,6 +846,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
           await commit();
         }
       } catch (error) {
+        if (gen !== initGeneration) return;
         set({ loading: false, error: errorText(error, "Errore di avvio.") });
       }
     },
@@ -816,7 +874,10 @@ export const useStudyStore = create<StudyState>((set, get) => {
       setPersistenceSuspended(false);
       set({ locked: false, ...snapshot, activeView: startView(settings), error: undefined });
       // File dei materiali rimasti in chiaro (attivazione interrotta): si cifrano ora.
-      void sealLocalFiles(key).catch(() => undefined);
+      void sealLocalFiles(key).catch((error) => {
+        const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+        set({ persistError: `Alcuni file locali non sono stati cifrati${detail}.` });
+      });
       const migrated = migrateLegacyProfile(snapshot, settings);
       if (migrated) {
         set(migrated);
@@ -826,6 +887,8 @@ export const useStudyStore = create<StudyState>((set, get) => {
 
     lockVault: () =>
       vaultStep(VAULT_BUSY_TEXT.lock, async () => {
+        if (get().loading) return;
+        initGeneration += 1;
         // Salva prima eventuali modifiche in coda: dopo il lock lo stato in memoria viene svuotato.
         await requestPersist();
         setPersistenceSuspended(true);
@@ -875,7 +938,14 @@ export const useStudyStore = create<StudyState>((set, get) => {
         });
         await commit();
         // Anche i file dei materiali su questo dispositivo: se si interrompe, lo sblocco finisce il lavoro.
-        await sealLocalFiles(key).catch(() => undefined);
+        try {
+          await sealLocalFiles(key);
+        } catch (error) {
+          const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+          const message = `Protezione attivata, ma non è stato possibile cifrare alcuni file locali${detail}. Verranno cifrati al prossimo sblocco.`;
+          set({ persistError: message });
+          throw new Error(message);
+        }
       }),
 
     disableVault: (passphrase) =>
@@ -884,11 +954,12 @@ export const useStudyStore = create<StudyState>((set, get) => {
     setActiveView: (view) => set({ activeView: view }),
 
     updateSettings: async (patch) => {
+      const clean = sanitizeSettingsPatch(patch);
       const settings = {
         ...get().settings,
-        ...patch,
-        profile: patch.profile ? { ...get().settings.profile, ...patch.profile } : get().settings.profile,
-        security: patch.security ? { ...get().settings.security, ...patch.security } : get().settings.security,
+        ...clean,
+        profile: clean.profile ? { ...get().settings.profile, ...clean.profile } : get().settings.profile,
+        security: clean.security ? { ...get().settings.security, ...clean.security } : get().settings.security,
         updatedAt: nowIso()
       };
       set({ settings });
@@ -1344,7 +1415,8 @@ export const useStudyStore = create<StudyState>((set, get) => {
           events: result.events,
           attachments: unlinkEvents(state.attachments, result.removed, now),
           notes: unlinkEvents(state.notes, result.removed, now),
-          reminders: unlinkEvents(state.reminders, result.removed, now)
+          reminders: unlinkEvents(state.reminders, result.removed, now),
+          examPlans: unlinkPlans(state.examPlans, { eventIds: result.removed }, now)
         };
       });
       await commit();
@@ -1841,7 +1913,13 @@ export const useStudyStore = create<StudyState>((set, get) => {
         storedFile: "local"
       };
       set((state) => ({ attachments: [attachment, ...state.attachments] }));
-      await commit();
+      try {
+        await requestPersist();
+      } catch (error) {
+        set((state) => ({ attachments: state.attachments.filter((item) => item.id !== id) }));
+        void deleteLocalFiles([id]).catch(() => undefined);
+        throw error;
+      }
     },
 
     addExternalAttachment: async (url, name, description, link) => {
@@ -1978,20 +2056,59 @@ export const useStudyStore = create<StudyState>((set, get) => {
     replaceAllData: async (snapshot) => {
       const previous = pickCollections(get());
       const restored = applySnapshot(snapshot);
+      const existingAtt = new Map(previous.attachments.map((item) => [item.id, item]));
+      const toIngest: Attachment[] = [];
+      const keptCloud = new Map<string, Attachment>();
+      for (const item of restored.attachments) {
+        if (!item.dataUrl) continue;
+        const local = existingAtt.get(item.id);
+        if (local?.storedFile === "cloud" && timestampOf(item.updatedAt) <= timestampOf(local.updatedAt)) {
+          const { dataUrl: _data, ...rest } = item;
+          keptCloud.set(item.id, { ...rest, storedFile: "cloud" });
+        } else {
+          toIngest.push(item);
+        }
+      }
       // File incorporati nel backup: in copia locale da caricare, mai nella riga sincronizzata.
-      const incoming = restoredCollections({ ...restored, attachments: await ingestEmbeddedFiles(restored.attachments) }, previous);
+      const ingested = toIngest.length ? await ingestEmbeddedFiles(toIngest) : [];
+      const ingestedById = new Map(ingested.map((item) => [item.id, item]));
+      const newFileIds = ingested
+        .filter((item, index) => !existingAtt.has(item.id) && item !== toIngest[index] && item.storedFile === "local")
+        .map((item) => item.id);
+      const attachments = restored.attachments.map((item) => keptCloud.get(item.id) ?? ingestedById.get(item.id) ?? item);
+      const incoming = restoredCollections({ ...restored, attachments }, previous);
       set(incoming);
       try {
         await requestPersist();
       } catch (error) {
         rollbackCollections(previous, incoming);
+        if (newFileIds.length) void deleteLocalFiles(newFileIds).catch(() => undefined);
         throw error;
       }
     },
 
     mergeData: async (snapshot) => {
       const parsed = applySnapshot(snapshot);
-      const incoming = { ...parsed, attachments: await ingestEmbeddedFiles(parsed.attachments) };
+      const initialAtt = new Map(get().attachments.map((item) => [item.id, item]));
+      const winningAtt: Attachment[] = [];
+      for (const item of parsed.attachments) {
+        if (!item.dataUrl) continue;
+        const existing = initialAtt.get(item.id);
+        if (!existing) {
+          winningAtt.push(item);
+        } else if (timestampOf(item.updatedAt) > timestampOf(existing.updatedAt)) {
+          winningAtt.push(item);
+        }
+      }
+      const ingested = winningAtt.length ? await ingestEmbeddedFiles(winningAtt) : [];
+      const ingestedById = new Map(ingested.map((item) => [item.id, item]));
+      const newFileIds = ingested
+        .filter((item, index) => !initialAtt.has(item.id) && item !== winningAtt[index] && item.storedFile === "local")
+        .map((item) => item.id);
+      const incoming = {
+        ...parsed,
+        attachments: parsed.attachments.map((item) => ingestedById.get(item.id) ?? item)
+      };
       let added = 0;
       let updated = 0;
       const next: Partial<CollectionsState> = {};
@@ -2020,6 +2137,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
         await requestPersist();
       } catch (error) {
         rollbackCollections(pickCollections(state), next);
+        if (newFileIds.length) void deleteLocalFiles(newFileIds).catch(() => undefined);
         throw error;
       }
       return { added, updated };
@@ -2084,8 +2202,6 @@ export const useStudyStore = create<StudyState>((set, get) => {
       // dimenticata): illeggibili comunque, via tutto. Cancellando tutto, via tutto.
       const vaultNow = vaultSession();
       const wipeFiles = Boolean(options?.propagate || options?.wipeFiles || (vaultNow.mode && !vaultNow.key));
-      if (!wipeFiles && vaultNow.key) await unsealLocalFiles(vaultNow.key).catch(() => undefined);
-      await clearLocalFiles({ keepPending: !wipeFiles }).catch(() => undefined);
 
       if (options?.propagate) {
         // Le eliminazioni passano dal diff -> tombstone nell'outbox -> cloud.
@@ -2093,6 +2209,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
         set({ ...empty });
         await requestPersist();
         await runExclusive(async () => {
+          await useSharedStore.getState().clear();
           await db.vault.clear();
           await db.settings.put(settings);
         });
@@ -2105,6 +2222,9 @@ export const useStudyStore = create<StudyState>((set, get) => {
         });
         resetBaseline(empty, settings);
       }
+      // File dei materiali: solo dopo il successo del reset sul DB, così un errore non distrugge copie pendenti.
+      if (!wipeFiles && vaultNow.key) await unsealLocalFiles(vaultNow.key).catch(() => undefined);
+      await clearLocalFiles({ keepPending: !wipeFiles }).catch(() => undefined);
       sessionPassphrase = undefined;
       setVaultSession(false, null);
       setPersistenceSuspended(false);
@@ -2117,7 +2237,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
       // Notifiche: via i promemoria già comparsi e l'account di prima dalla cache condivisa con il
       // service worker; resta solo l'account entrato adesso (revisione finale, L-5).
       await resetPushLocal(readStoredAuth());
-      setTimerState(set, defaultTimer());
+      setTimerState(set, defaultTimer(), { changedAt: 0 });
       set({ settings, locked: false, timerReview: false, ...empty });
     },
 
@@ -2179,8 +2299,14 @@ export const useStudyStore = create<StudyState>((set, get) => {
       set({ timerReview: false });
     },
     toggleStudyTimer: () => {
+      if (adoptNewerTimer()) return;
       const state = get();
       const now = Date.now();
+      // Pomodoro o Timer scaduto: chiudi e salva prima di mettere in pausa o riprendere.
+      if (state.timer.kind !== "stopwatch" && state.timer.running && state.timer.endsAt !== undefined && now >= state.timer.endsAt) {
+        get().settleStudyTimer();
+        return;
+      }
       // Da fermo parte con le durate attuali della materia (il giro del Pomodoro continua).
       const timer = syncTimerDurations(state.timer, timerDurationsFor(state, state.timer.subjectId), now);
       const next = toggleTimerState(timer, now, { sessionId: createId("session") });
@@ -2250,10 +2376,13 @@ export const useStudyStore = create<StudyState>((set, get) => {
       };
     },
     finishStudyTimer: () => {
+      const initial = get();
+      if (initial.loading || initial.locked) return { status: "idle" };
+      if (adoptNewerTimer()) return { status: "idle" };
       const state = get();
       const now = Date.now();
       const timer = state.timer;
-      if (state.loading || state.locked || isTimerIdle(timer, now)) return { status: "idle" };
+      if (isTimerIdle(timer, now)) return { status: "idle" };
       const subjectId = knownSubjectId(state, timer.subjectId);
       const durations = timerDurationsFor(state, subjectId);
       // Sessione chiusa: «Cosa studi?» riparte vuoto per la prossima (la materia resta).
@@ -2280,6 +2409,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
       return session ? { status: "saved", session } : { status: "ended" };
     },
     endStudyTimer: () => {
+      if (adoptNewerTimer()) return { status: "idle" };
       const state = get();
       const now = Date.now();
       const timer = state.timer;
@@ -2339,6 +2469,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
       return session ? { status: "saved", session } : { status: "idle" };
     },
     skipBreak: () => {
+      if (adoptNewerTimer()) return;
       const state = get();
       const timer = state.timer;
       const next = skipBreakState(timer, Date.now(), timerDurationsFor(state, timer.subjectId), createId("session"));

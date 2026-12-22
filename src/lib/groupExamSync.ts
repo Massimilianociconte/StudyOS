@@ -68,6 +68,7 @@ const myGroups = (userId: string): GroupExamGroup[] =>
     .map((group) => ({ id: group.id, name: group.name }));
 
 const groupsKey = (groups: readonly GroupExamGroup[]) => groups.map((group) => `${group.id}:${group.name}`).join("|");
+const groupIdsKey = (groups: readonly GroupExamGroup[]) => groups.map((group) => group.id).sort().join("|");
 const sameGroups = (a: readonly GroupExamGroup[], b: readonly GroupExamGroup[]) => groupsKey(a) === groupsKey(b);
 
 /** Oggi nel giorno locale (YYYY-MM-DD), non quello UTC. */
@@ -223,7 +224,7 @@ export const refreshGroupExams = (): Promise<boolean> => {
     dropLeftGroups();
     if (!groups.length) {
       store.setSnapshot({ viewerId: viewer, groups, sessions: [], overrides: [] });
-      pulledKey = groupsKey(groups);
+      pulledKey = groupIdsKey(groups);
       await closeChannel();
       return true;
     }
@@ -245,7 +246,7 @@ export const refreshGroupExams = (): Promise<boolean> => {
       return false;
     }
     lastPullAt = Date.now();
-    pulledKey = groupsKey(groups);
+    pulledKey = groupIdsKey(groups);
     store.setSnapshot({ viewerId: viewer, groups, sessions, overrides });
     // Un errore nelle notifiche non deve impedire di aprire il realtime.
     try {
@@ -273,12 +274,14 @@ const pause = () => {
 };
 
 export const startGroupExamSync = async (): Promise<void> => {
+  const startGen = generation;
   let session: Awaited<ReturnType<typeof getSession>>;
   try {
     session = await getSession();
   } catch {
     return;
   }
+  if (startGen !== generation) return;
   const userId = session?.user?.id;
   if (!userId || !supabase) return;
   if (unsubscribe && me === userId) {
@@ -302,7 +305,7 @@ export const startGroupExamSync = async (): Promise<void> => {
     if (!running) return;
     if (state.studyGroups !== previous.studyGroups) {
       dropLeftGroups();
-      if (groupsKey(myGroups(me)) !== pulledKey) void refreshGroupExams();
+      if (groupIdsKey(myGroups(me)) !== pulledKey) void refreshGroupExams();
     }
     // Piani o materie arrivati dalla sync personale: ciò che era in attesa si può notificare.
     if (state.examPlans !== previous.examPlans || state.subjects !== previous.subjects) notifySoon();

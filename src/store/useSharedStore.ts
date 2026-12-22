@@ -174,16 +174,22 @@ export const useSharedStore = create<SharedState>((set, get) => {
   };
 
   /**
-   * Scrive su disco, se si può. Se l'archivio non risponde (quota, blocco, navigazione privata) la
+   * Scrive su disco in serie, se si può. Se l'archivio non risponde (quota, blocco, navigazione privata) la
    * cache passa alla sola memoria, come col vault: l'operazione, già applicata in memoria, non fallisce.
    */
+  let diskChain: Promise<void> = Promise.resolve();
   const toDisk = async (operation: () => Promise<unknown>) => {
     if (!get().persistent) return;
-    try {
-      await operation();
-    } catch {
-      set({ persistent: false, syncError: STORAGE_ERROR });
-    }
+    const run = diskChain.then(async () => {
+      if (!get().persistent) return;
+      try {
+        await operation();
+      } catch {
+        set({ persistent: false, syncError: STORAGE_ERROR });
+      }
+    });
+    diskChain = run;
+    await run;
   };
 
   /** Su disco le modifiche portate da hydrate, se sono ancora quelle in memoria (le più nuove le scrive writeItems). */

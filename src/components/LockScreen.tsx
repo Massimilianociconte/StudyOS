@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useStudyStore } from "../store/useStudyStore";
 import { cloudConfigured, setCloudSyncState } from "../lib/cloudSyncState";
 import { signOutThisDevice } from "../lib/deviceSignOut";
@@ -23,7 +24,9 @@ export function LockScreen() {
   const [forgot, setForgot] = useState(false);
   const [erasing, setErasing] = useState(false);
   const [eraseError, setEraseError] = useState("");
-  const { settings, unlockVault, resetAllData } = useStudyStore();
+  const { settings, unlockVault, resetAllData } = useStudyStore(
+    useShallow((state) => ({ settings: state.settings, unlockVault: state.unlockVault, resetAllData: state.resetAllData }))
+  );
   const session = useCloudSession();
   const account = lockAccountOf(cloudConfigured, Boolean(session));
   const fieldRef = useRef<HTMLInputElement>(null);

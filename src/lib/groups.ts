@@ -106,6 +106,15 @@ const nudged = (stamp: string) => new Date(instant(stamp) + 1).toISOString();
 const byJoin = (members: StudyGroup["members"]) =>
   [...members].sort((a, b) => instant(a.joinedAt) - instant(b.joinedAt) || a.userId.localeCompare(b.userId));
 
+const canonicalMembers = (members: StudyGroup["members"]) =>
+  byJoin(members).map((member) => ({
+    userId: member.userId,
+    email: member.email ?? undefined,
+    displayName: member.displayName,
+    role: member.role,
+    joinedAt: member.joinedAt
+  }));
+
 const newerWins = <T extends Dated>(current: T[], incoming: T[]) => {
   const map = new Map(current.map((item) => [item.id, item]));
   const fresh: T[] = [];
@@ -275,7 +284,7 @@ export const mergeSharedSnapshot = (
       if (!remote) return group;
       const members = remote.members.length ? byJoin(remote.members) : group.members;
       // Stesso oggetto se nulla cambia: lo store salva (e accoda alla sync) per riferimento.
-      if (group.sharedAt && JSON.stringify(members) === JSON.stringify(group.members)) return group;
+      if (group.sharedAt && JSON.stringify(canonicalMembers(members)) === JSON.stringify(canonicalMembers(group.members))) return group;
       return { ...group, members, sharedAt: group.sharedAt ?? remote.updatedAt, updatedAt: nudged(group.updatedAt) };
     });
 

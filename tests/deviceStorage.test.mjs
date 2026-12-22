@@ -39,7 +39,8 @@ test("ogni chiave è quella usata davvero nel codice (niente nomi che si perdono
     "studyos-event-reminders-fired": "src/lib/eventReminders.ts",
     "studyos-gcal-v1": "src/lib/googleCalendarClient.ts",
     "studyos-gcal-pending": "src/lib/googleCalendarClient.ts",
-    "studyos-gcal-pkce": "src/lib/googleCalendarClient.ts"
+    "studyos-gcal-pkce": "src/lib/googleCalendarClient.ts",
+    "studyos-timer-cloud-user": "src/lib/timerCloud.ts"
   };
   for (const key of PROFILE_STORAGE_KEYS) {
     if (key === GETTING_STARTED_HIDDEN_KEY) continue;
@@ -92,6 +93,6 @@ test("il reset dello store pulisce il profilo sul dispositivo e ferma il timer",
   const reset = store.slice(store.indexOf("resetAllData: async"), store.indexOf("retryPersist: async"));
   assert.match(reset, /clearUiState\(\);/);
   assert.match(reset, /clearProfileStorage\(\);/);
-  assert.match(reset, /setTimerState\(set, defaultTimer\(\)\);/, "timer fermo in memoria e nello storage (anche nelle altre schede)");
+  assert.match(reset, /setTimerState\(set, defaultTimer\(\), \{ changedAt: 0 \}\);/, "timer fermo in memoria e nello storage senza timbro futuro");
   assert.match(reset, /timerReview: false/);
 });

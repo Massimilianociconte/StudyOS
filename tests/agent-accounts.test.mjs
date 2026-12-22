@@ -121,8 +121,10 @@ test("MCP: ogni strumento dell'app accetta account, quelli dell'hub no", () => {
 test("hub: con due account ogni azione va solo ai browser dell'account nominato", async () => {
   clock.now = Date.now();
   const agent = hub();
-  const token = await pair(agent);
-  await Promise.all([poll(agent, token, MAX), poll(agent, token, CAMILLA)]);
+  const maxToken = await pair(agent);
+  const camillaToken = await pair(agent);
+  assert.notEqual(maxToken, camillaToken);
+  await Promise.all([poll(agent, maxToken, MAX), poll(agent, camillaToken, CAMILLA)]);
 
   const listed = await call(agent, 1, "studyos_list_accounts", { account: "ignorato" });
   assert.deepEqual(listed.data.items, [
@@ -141,39 +143,51 @@ test("hub: con due account ogni azione va solo ai browser dell'account nominato"
   const badType = await call(agent, 4, "studyos_list_tasks", { account: 7 });
   assert.equal(badType.code, "invalid");
 
+  // Un browser non può fare poll o forget usando l'id o il nome account di un altro browser.
+  const hijackPoll = await ask(agent, "/bridge/poll", { method: "POST", headers: site, body: JSON.stringify({ token: maxToken, browser: CAMILLA }) });
+  assert.equal(hijackPoll.status, 403);
+  const spoofName = await ask(agent, "/bridge/poll", { method: "POST", headers: site, body: JSON.stringify({ token: maxToken, browser: { id: MAX.id, name: "Camilla Rossi" } }) });
+  assert.equal(spoofName.status, 403);
+  const hijackForget = await ask(agent, "/bridge/forget", { method: "POST", headers: site, body: JSON.stringify({ token: maxToken, browser: { id: CAMILLA.id } }) });
+  assert.equal(hijackForget.status, 403);
+
   // Massimiliano ritira per primo, ma l'azione per Camilla arriva solo al browser di Camilla.
-  const maxJob = poll(agent, token, MAX);
+  const maxJob = poll(agent, maxToken, MAX);
   await tick();
   const answer = call(agent, 5, "studyos_create_task", { title: "Planning", account: "camilla" });
   await tick();
-  const camillaJob = await poll(agent, token, CAMILLA);
+  const camillaJob = await poll(agent, camillaToken, CAMILLA);
   assert.equal(camillaJob.type, "call");
   assert.equal(camillaJob.name, "studyos_create_task");
   assert.equal(camillaJob.args.title, "Planning");
   assert.equal("account" in camillaJob.args, false);
   assert.equal((await maxJob).type, "idle");
-  await ask(agent, "/bridge/result", { method: "POST", headers: site, body: JSON.stringify({ token, id: camillaJob.id, result: { ok: true, data: { id: "task_c1" } } }) });
+  // Un altro browser non può inviare l'esito di un'azione non assegnata a lui.
+  const forged = await ask(agent, "/bridge/result", { method: "POST", headers: site, body: JSON.stringify({ token: maxToken, id: camillaJob.id, result: { ok: true, data: { id: "forged" } } }) });
+  assert.equal(forged.status, 403);
+  await ask(agent, "/bridge/result", { method: "POST", headers: site, body: JSON.stringify({ token: camillaToken, id: camillaJob.id, result: { ok: true, data: { id: "task_c1" } } }) });
   const done = await answer;
   assert.equal(done.ok, true);
   assert.equal(done.data.id, "task_c1");
   assert.equal(done.data.account, "Camilla Rossi");
 
   // Lo stesso nome da un secondo browser è lo stesso account.
+  const laptopToken = await pair(agent);
   const laptop = { id: "browser_camilla_pc", name: "camilla rossi" };
-  await poll(agent, token, laptop);
+  await poll(agent, laptopToken, laptop);
   assert.equal((await call(agent, 6, "studyos_list_accounts")).data.items.length, 2);
 
   // Il browser di Camilla si chiude: le sue azioni falliscono subito, quelle di Massimiliano no.
   clock.now += 60_000;
-  await poll(agent, token, MAX);
+  await poll(agent, maxToken, MAX);
   const closed = await call(agent, 7, "studyos_list_tasks", { account: "Camilla Rossi" });
   assert.equal(closed.code, "not_connected");
   assert.match(closed.error, /Camilla Rossi/);
   const maxRead = call(agent, 8, "studyos_list_tasks", { account: "Massimiliano" });
   await tick();
-  const maxTask = await poll(agent, token, MAX);
+  const maxTask = await poll(agent, maxToken, MAX);
   assert.equal(maxTask.type, "call");
-  await ask(agent, "/bridge/result", { method: "POST", headers: site, body: JSON.stringify({ token, id: maxTask.id, result: { ok: true, data: { items: [] } } }) });
+  await ask(agent, "/bridge/result", { method: "POST", headers: site, body: JSON.stringify({ token: maxToken, id: maxTask.id, result: { ok: true, data: { items: [] } } }) });
   assert.equal((await maxRead).data.account, "Massimiliano Ciconte");
   clock.now = Date.now();
 });
@@ -181,14 +195,15 @@ test("hub: con due account ogni azione va solo ai browser dell'account nominato"
 test("hub: un browser col vault chiuso tiene il nome noto, rinomina e scollegamento aggiornano gli account", async () => {
   clock.now = Date.now();
   const agent = hub();
-  const token = await pair(agent);
-  await poll(agent, token, MAX);
-  await poll(agent, token, CAMILLA);
+  const maxToken = await pair(agent);
+  const camillaToken = await pair(agent);
+  await poll(agent, maxToken, MAX);
+  await poll(agent, camillaToken, CAMILLA);
   // Vault chiuso: il browser non sa il nome e non lo manda; l'hub tiene quello di prima.
-  await poll(agent, token, { id: CAMILLA.id });
+  await poll(agent, camillaToken, { id: CAMILLA.id });
   assert.deepEqual((await call(agent, 1, "studyos_list_accounts")).data.items.map((item) => item.name), ["Camilla Rossi", "Massimiliano Ciconte"]);
 
-  await poll(agent, token, { id: CAMILLA.id, name: "Camilla R." });
+  await poll(agent, camillaToken, { id: CAMILLA.id, name: "Camilla R." });
   assert.deepEqual((await call(agent, 2, "studyos_list_accounts")).data.items.map((item) => item.name), ["Camilla R.", "Massimiliano Ciconte"]);
 
   // Lo snapshot ricorda i browser: dopo un riavvio dell'hub gli account restano.
@@ -196,15 +211,15 @@ test("hub: un browser col vault chiuso tiene il nome noto, rinomina e scollegame
   restored.importState(agent.exportState());
   assert.deepEqual(restored.accounts().map((item) => item.name), ["Camilla R.", "Massimiliano Ciconte"]);
 
-  const forgot = await ask(agent, "/bridge/forget", { method: "POST", headers: site, body: JSON.stringify({ token, browser: { id: CAMILLA.id } }) });
+  const forgot = await ask(agent, "/bridge/forget", { method: "POST", headers: site, body: JSON.stringify({ token: camillaToken, browser: { id: CAMILLA.id } }) });
   assert.equal(forgot.status, 200);
   assert.deepEqual(agent.accounts().map((item) => item.name), ["Massimiliano Ciconte"]);
   // Rimasto un solo account, il nome si può omettere di nuovo.
   const only = call(agent, 3, "studyos_list_tasks");
   await tick();
-  const job = await poll(agent, token, MAX);
+  const job = await poll(agent, maxToken, MAX);
   assert.equal(job.type, "call");
-  await ask(agent, "/bridge/result", { method: "POST", headers: site, body: JSON.stringify({ token, id: job.id, result: { ok: true, data: { items: [] } } }) });
+  await ask(agent, "/bridge/result", { method: "POST", headers: site, body: JSON.stringify({ token: maxToken, id: job.id, result: { ok: true, data: { items: [] } } }) });
   const result = await only;
   assert.equal(result.ok, true);
   assert.equal("account" in result.data, false);
@@ -214,7 +229,8 @@ test("hub: un browser col vault chiuso tiene il nome noto, rinomina e scollegame
 
   // I browser non più visti da 30 giorni si dimenticano.
   clock.now += 31 * 24 * 60 * 60_000;
-  await poll(agent, token, CAMILLA);
+  const newCamillaToken = await pair(agent);
+  await poll(agent, newCamillaToken, CAMILLA);
   assert.deepEqual(agent.accounts().map((item) => item.name), ["Camilla Rossi"]);
   clock.now = Date.now();
 });

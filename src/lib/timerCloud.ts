@@ -5,7 +5,7 @@
 // Modulo pigro: lo carica App dopo l'avvio, solo con il cloud configurato.
 
 import { cloudConfigured, getCloudSyncState, subscribeCloudSync } from "./cloudSyncState";
-import { normalizeTimer, saveTimer, type TimerState } from "./studyTimer";
+import { defaultTimer, normalizeTimer, saveTimer, type TimerState } from "./studyTimer";
 import { timerCloudPlan } from "./timerCloudPlan";
 import { supabase } from "./supabase";
 import { useStudyStore } from "../store/useStudyStore";
@@ -73,6 +73,7 @@ export const startTimerCloud = () => {
     const saved = data && typeof data === "object" ? normalizeTimer(data) : null;
     if (!saved) return;
     synced = Math.max(synced, stampOf(saved));
+    writeOwner(user);
     // Un altro dispositivo (o l'assistente) l'ha cambiato dopo: vince il suo.
     if (stampOf(saved) > stampOf(useStudyStore.getState().timer)) adopt(saved);
   };
@@ -97,12 +98,18 @@ export const startTimerCloud = () => {
       const remote = raw && typeof raw === "object" ? normalizeTimer(raw) : null;
       if (remote) synced = Math.max(synced, stampOf(remote));
       const local = useStudyStore.getState().timer;
-      const step = timerCloudPlan(local, remote, readOwner(), current);
+      const owner = readOwner();
+      const step = timerCloudPlan(local, remote, owner, current);
       user = current;
       if (step.owner) writeOwner(step.owner);
       if (step.action === "adopt" && remote) adopt(remote);
       else if (step.action === "push") schedulePush();
-      // Timer di un altro account: resta qui ma non si manda; parte solo una modifica fatta da ora.
+      else if (owner !== null && owner !== current && remote === null) {
+        // Timer di un altro account: non esporre metadati altrui nella UI senza toccare il localStorage di chi lo possiede.
+        synced = 0;
+        useStudyStore.setState({ timer: { ...defaultTimer(), changedAt: 0 } });
+      }
+      // Timer di un altro account o già allineato: parte solo una modifica fatta da ora.
       else synced = Math.max(synced, stampOf(local));
     } catch {
       // Rete assente: al prossimo controllo.

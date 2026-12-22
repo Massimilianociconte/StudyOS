@@ -193,6 +193,8 @@ test("sanitizeSvg ricostruisce solo tag e attributi consentiti", () => {
   assert.ok(result.dropped >= 5);
   // Tag mal chiusi o senza radice
   assert.equal(sanitizeSvg("<g><rect/></g>").ok, false);
+  // url( non chiusa viene scartata
+  assert.equal(sanitizeSvg('<svg><rect fill="url(#g) url(https://evil"/><rect fill="url(#g"/></svg>').svg.includes("url("), false);
   assert.equal(sanitizeSvg('<svg><g><rect width="1">').svg, '<svg xmlns="http://www.w3.org/2000/svg"><g><rect width="1"></rect></g></svg>');
   // Payload annidati per far «riaprire» uno script dopo la rimozione
   const nested = sanitizeSvg("<svg><scr<script>ipt>alert(1)</script><text>ok</text></svg>");

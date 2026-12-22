@@ -7,6 +7,7 @@ import type { CatalogOverride, GroupExamSession } from "./groupExams";
 import { describeSessionChanges, formatDay, normalizeCourseName, sessionTitle } from "./groupExams";
 import { OPEN_PLAN_STATUSES } from "./examPlans";
 import { localDay, personalMatches } from "./groupExamCalendar";
+import { allDayDays } from "./repeat";
 import { GROUP_EXAM_TEXT } from "./labels";
 import { CONSISTENCY_TEXT as T } from "./labels/consistency";
 
@@ -154,13 +155,13 @@ export const checkConsistency = (input: ConsistencyInput): ConsistencyReport => 
       }
       if (plan.linkedEventId) {
         const event = eventById.get(plan.linkedEventId);
-        const eventDay = event ? localDay(event.start) : null;
+        const eventDay = event ? (event.allDay === true ? allDayDays(event)?.first ?? localDay(event.start) : localDay(event.start)) : null;
         if (event && eventDay !== session.date) {
           add({ code: "linked_event_mismatch", severity: "warning", title: T.linkedEventMismatch(planTitle), detail: T.linkedEventMismatchDetail(formatDay(eventDay), formatDay(session.date)), refs: { eventId: event.id, sessionId: session.id } });
         }
       }
       if (OPEN_PLAN_STATUSES.has(plan.status) && session.date >= today) {
-        const passed = input.exams.some((exam) => (exam.grade !== undefined || exam.passFail === true) && input.subjects.some((subject) => subject.id === exam.subjectId && (plan.subjectId ? subject.id === plan.subjectId : normalizeCourseName(subject.name) === normalizeCourseName(session.courseName))));
+        const passed = input.exams.some((exam) => !exam.archived && exam.status === "done" && (exam.grade !== undefined || exam.passFail === true) && input.subjects.some((subject) => subject.id === exam.subjectId && (plan.subjectId ? subject.id === plan.subjectId : normalizeCourseName(subject.name) === normalizeCourseName(session.courseName))));
         if (passed) {
           add({ code: "passed_but_selected_future", severity: "info", title: T.passedButSelected(planTitle), detail: T.passedButSelectedDetail, refs: { sessionId: session.id }, fix: { tool: "studyos_plan_exam", args: { sessionId: session.id, chosen: false }, needsConfirmation: false } });
         }

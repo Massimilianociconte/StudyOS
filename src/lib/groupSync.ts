@@ -146,6 +146,7 @@ export const resetSharedCache = async () => {
   } catch {
     // ignora
   }
+  mailboxGeneration += 1;
   stopInviteSubscription();
   // Account cambiato o uscito: niente più segnali dei gruppi dell'account di prima.
   stopGroupWatch();
@@ -969,8 +970,10 @@ export const completePendingInvite = async (): Promise<void> => {
   if (!pending?.confirmed || completing) return;
   completing = true;
   try {
+    const session = await getSession();
+    if (!session?.user) return; // ancora senza sessione: si riprova al prossimo login
     const actor = await getActor();
-    if (!actor.email) return; // ancora senza sessione: si riprova al prossimo login
+    if (actor.userId !== session.user.id) return;
     // «Ignora» o un altro link nel frattempo: si entra solo nell'invito ancora confermato.
     const still = readPendingInvite();
     if (!still?.confirmed || still.code !== pending.code) return;
@@ -1004,22 +1007,26 @@ export const completePendingInvite = async (): Promise<void> => {
 /** Nuovo codice: link e QR già inviati smettono di funzionare. Solo il proprietario lo pubblica. */
 export const regenerateInviteCode = async (groupId: string): Promise<string> => {
   const store = useStudyStore.getState();
-  const previous = store.studyGroups.find((item) => item.id === groupId)?.inviteCode;
+  const current = store.studyGroups.find((item) => item.id === groupId);
+  if (!current) throw new Error("Gruppo non trovato.");
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const inviteCode = makeGroupInviteCode();
-    await store.updateStudyGroup(groupId, { inviteCode });
-    const group = useStudyStore.getState().studyGroups.find((item) => item.id === groupId);
-    if (!group) throw new Error("Gruppo non trovato.");
-    // Senza backend condiviso il codice nuovo vale in locale; sul server un codice già in uso
-    // (indice univoco) fa fallire la pubblicazione: se ne prova un altro.
-    if (!group.sharedAt || (await pushSharedGroup(group))) return inviteCode;
+    // Senza backend condiviso il codice nuovo vale subito in locale; sul server lo pubblichiamo
+    // prima di aggiornare lo store, così i tentativi falliti non accodano scritture morte.
+    if (!current.sharedAt) {
+      await store.updateStudyGroup(groupId, { inviteCode });
+      return inviteCode;
+    }
+    const candidate = { ...current, inviteCode, updatedAt: new Date().toISOString() };
+    if (await pushSharedGroup(candidate)) {
+      await store.updateStudyGroup(groupId, { inviteCode });
+      return inviteCode;
+    }
   }
-  // Nessun codice pubblicato: torna quello che vale ancora sul server. Restava un codice mai pubblicato
-  // (link e QR morti) mentre i vecchi link, che si volevano disattivare, funzionavano ancora.
-  if (previous) await store.updateStudyGroup(groupId, { inviteCode: previous });
   throw new Error("Non è stato possibile pubblicare il nuovo codice: i vecchi link funzionano ancora. Controlla la connessione e riprova.");
 };
 
+let mailboxGeneration = 0;
 let inviteChannel: RealtimeChannel | null = null;
 let inviteSubscribedUser = "";
 
@@ -1031,7 +1038,7 @@ const stopInviteSubscription = () => {
   inviteSubscribedUser = "";
 };
 
-const startInviteSubscription = (userId: string) => {
+const startInviteSubscription = (userId: string, gen: number = mailboxGeneration) => {
   if (!supabase || inviteSubscribedUser === userId) return;
   stopInviteSubscription();
   inviteSubscribedUser = userId;
@@ -1041,6 +1048,7 @@ const startInviteSubscription = (userId: string) => {
       "postgres_changes",
       { event: "INSERT", schema: "public", table: "studyos_group_invites", filter: `recipient_user_id=eq.${userId}` },
       (payload) => {
+        if (gen !== mailboxGeneration || inviteSubscribedUser !== userId) return;
         const invite = toInvite((payload.new ?? {}) as Record<string, unknown>);
         if (!invite.id) return;
         const state = useStudyStore.getState();
@@ -1187,23 +1195,27 @@ const stopGroupWatch = () => {
  * (bacheca, cronologia, nome). Silenziosa quando non applicabile (ospite, offline, migrazione assente).
  */
 export const ensureSharedMailbox = async (): Promise<boolean> => {
+  const gen = mailboxGeneration;
   if (!(await isSharedAvailable())) return false;
+  if (gen !== mailboxGeneration) return false;
   let session: Awaited<ReturnType<typeof getSession>>;
   try {
     session = await getSession();
   } catch {
     return false;
   }
-  if (!session?.user) return false;
+  if (gen !== mailboxGeneration || !session?.user) return false;
   mailboxOn = true;
   startGroupWatchdog();
   const ok = await pullSharedUpdates();
-  if (ok && supabase) startInviteSubscription(session.user.id);
+  if (gen !== mailboxGeneration) return false;
+  if (ok && supabase) startInviteSubscription(session.user.id, gen);
   if (ok) void startGroupExams();
   return ok;
 };
 
 export const stopSharedMailbox = () => {
+  mailboxGeneration += 1;
   stopInviteSubscription();
   stopGroupWatch();
   stopGroupExams();

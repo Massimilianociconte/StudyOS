@@ -14,6 +14,7 @@ import { contactTargetId } from "../lib/catalogOverrides";
 import { BARB_DATASET } from "../data/university/barb.dataset";
 import { useStudyStore } from "../store/useStudyStore";
 import { useSharedStore } from "../store/useSharedStore";
+import { safeHref } from "../lib/safeUrl";
 import { Button, Drawer, EmptyState, HelpTip, Panel, Pill, SectionTitle, Segmented, StatTile, Tag, inputClass } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { CourseIcon } from "../components/CourseIcon";
@@ -83,8 +84,10 @@ function Missing({ label }: { label?: string }) {
 }
 
 function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+  const safe = safeHref(href);
+  if (!safe) return <span className="break-words">{children}</span>;
   return (
-    <a className="break-words underline decoration-[var(--accent)] underline-offset-2" href={href} target="_blank" rel="noreferrer">
+    <a className="break-words underline decoration-[var(--accent)] underline-offset-2" href={safe} target="_blank" rel="noreferrer">
       {children}
     </a>
   );

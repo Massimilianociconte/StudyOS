@@ -98,7 +98,7 @@ const receivers = (list) =>
     .join(",");
 const pushKeys = () => ({ p256dh: randomBytes(65).toString("base64url"), auth: randomBytes(16).toString("base64url") });
 const subscribe = async (who, isPrivate = false) => {
-  const endpoint = `https://push.example.test/${who.label}${isPrivate ? "-private" : ""}-${run}-${randomBytes(4).toString("hex")}`;
+  const endpoint = `https://fcm.googleapis.com/fcm/send/${who.label}${isPrivate ? "-private" : ""}-${run}-${randomBytes(4).toString("hex")}`;
   const { error } = await who.client.from("studyos_push_subscriptions").upsert({ endpoint, ...pushKeys(), ...(isPrivate ? { private: true } : {}) }, { onConflict: "endpoint" });
   if (!error) {
     owners.set(endpoint, who.label);

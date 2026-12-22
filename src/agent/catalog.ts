@@ -6,6 +6,7 @@ import { SHARE_SCOPE_LABEL } from "../lib/labels";
 import { TIMER_CONTROL_ACTIONS, TIMER_KINDS, TIMER_MODES } from "../lib/studyTimer";
 import { SESSION_SOURCE_VALUES } from "../lib/studySessions";
 import { SUBJECT_ICON_IDS } from "../lib/subjectFields";
+import { SUBJECT_SORTS } from "../lib/subjectSort";
 import type { ShareScope } from "../lib/sharing";
 import { GROUP_EXAM_TOOLS } from "./catalogGroupExams";
 import { EXTRA_TOOLS } from "./catalogExtras";
@@ -885,7 +886,9 @@ const CORE_TOOLS: readonly AgentTool[] = [
       degreeProgram: { type: "string", enum: ["barb", "scienze-biologiche"] },
       sbThesisGrade: { type: "integer", minimum: 18, maximum: 30 },
       barbThesisPoints: { type: "integer", minimum: 1, maximum: 9 },
-      abroad: { type: "boolean" }
+      abroad: { type: "boolean" },
+      subjectSort: { type: "string", enum: [...SUBJECT_SORTS], description: "Ordine delle materie: custom (ordine proprio), exam, name, cfu-desc, cfu-asc, progress." },
+      subjectOrder: { type: "array", maxItems: 500, items: { type: "string", minLength: 1, maxLength: 120 }, description: "Ordine personalizzato degli id delle materie (usato con subjectSort=custom)." }
     }),
     summary: () => "Aggiornare le preferenze di studio"
   }),

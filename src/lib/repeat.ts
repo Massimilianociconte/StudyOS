@@ -398,10 +398,18 @@ const instanceEndMs = (series: Series, date: string, startMs: number) =>
  * "Fino al" compreso. Nel fuso dell'evento (o per i tutto il giorno fluttuanti) si confrontano i
  * giorni; senza fuso vale la regola di sempre: entro mezzanotte locale del giorno + 24 ore.
  */
+const canonicalJson = (value: unknown): string =>
+  JSON.stringify(value, (_key, item) => {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      return Object.fromEntries(Object.entries(item as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    }
+    return item;
+  });
+
 const withinUntil = (series: Series, end: RepeatEnd | undefined, date: string, startMs: number) => {
   if (end?.type !== "until") return true;
   if (series.zone || series.civil) return date <= end.date;
-  return startMs <= localMidnight(end.date).getTime() + DAY_MS - 1;
+  return startMs <= localMidnight(civilAddDays(end.date, 1)).getTime() - 1;
 };
 
 interface Instance {
@@ -1070,7 +1078,7 @@ export const changesRepeat = (event: CalendarEvent, patch: Partial<CalendarEvent
   const raw = patch.repeat as unknown;
   const checked = raw === undefined || raw === null ? null : validateRepeat(raw);
   if (checked && !checked.ok) return true;
-  return JSON.stringify(checked ? checked.rule : null) !== JSON.stringify(normalizeRepeat(event));
+  return canonicalJson(checked ? checked.rule : null) !== canonicalJson(normalizeRepeat(event));
 };
 
 /** La modifica cambia i campi vecchi (`recurrence`, `recurrenceUntil`) rispetto all'evento. */
@@ -1227,7 +1235,7 @@ const subjectRewrites = (rows: readonly CalendarEvent[], subjectId: string | und
 const rowIdsOf = (events: readonly CalendarEvent[], ids: ReadonlySet<string>) =>
   events.filter((item) => isOccurrenceRow(item) && ids.has(item.seriesId as string)).map((item) => item.id);
 
-const sameEnd = (a: RepeatRule, b: RepeatRule) => JSON.stringify(a.end ?? null) === JSON.stringify(b.end ?? null);
+const sameEnd = (a: RepeatRule, b: RepeatRule) => canonicalJson(a.end ?? null) === canonicalJson(b.end ?? null);
 
 /**
  * Stessa ora (stesso tipo, ora da orologio e durata; tutto il giorno: quanti giorni dura): le
@@ -1302,7 +1310,7 @@ const laterPartsOf = (events: readonly CalendarEvent[], event: CalendarEvent, da
 const followingFields = (event: CalendarEvent, patch: Partial<CalendarEvent>) => {
   const fields: Record<string, unknown> = {};
   for (const key of FOLLOWING_FIELDS) {
-    if (key in patch && JSON.stringify(patch[key] ?? null) !== JSON.stringify(event[key] ?? null)) fields[key] = patch[key];
+    if (key in patch && canonicalJson(patch[key] ?? null) !== canonicalJson(event[key] ?? null)) fields[key] = patch[key];
   }
   return fields as Partial<CalendarEvent>;
 };
@@ -1321,7 +1329,7 @@ const shiftedEnd = <R extends RepeatRule | null>(rule: R, shift: number): R =>
   rule && shift && rule.end?.type === "until" ? { ...rule, end: { type: "until", date: civilAddDays(rule.end.date, shift) } } : rule;
 
 /** Fine di una regola, per confrontarla ("mai" = nessuna). */
-const endKey = (end: RepeatEnd | undefined) => (end && end.type !== "never" ? JSON.stringify(end) : "");
+const endKey = (end: RepeatEnd | undefined) => (end && end.type !== "never" ? canonicalJson(end) : "");
 
 /**
  * Lo schema dei giorni di una regola (senza la fine) dal primo giorno `startDate`: i giorni che la

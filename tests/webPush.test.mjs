@@ -150,6 +150,7 @@ test("sendWebPush: intestazioni RFC 8030, VAPID, corpo cifrato e stato del servi
   const { url, init } = calls[0];
   assert.equal(url, "https://updates.push.services.mozilla.com/wpush/v2/abc");
   assert.equal(init.method, "POST");
+  assert.equal(init.redirect, "manual");
   assert.equal(init.headers.ttl, "86400");
   assert.equal(init.headers.urgency, "normal");
   assert.equal(init.headers["content-encoding"], "aes128gcm");

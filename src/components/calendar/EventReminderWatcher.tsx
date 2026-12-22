@@ -24,25 +24,28 @@ import {
 import { systemNotificationState } from "../../lib/timerAlerts";
 import { PUSH_REMINDER_URL, reminderTagOf } from "../../lib/pushReminders";
 import { cloudConfigured, getCloudSyncState } from "../../lib/cloudSyncState";
+import { useCloudSession } from "../../hooks/useCloudSession";
 import { PRIVATE_REMINDER_TITLE, alreadyShown, pushPrivateOf, readReminderShown, recordReminderShown } from "../../lib/pushLocal";
 
 /** Si ripianifica anche da solo ogni tanto (timer rallentati in background, giorno che cambia). */
 const REPLAN_MS = 10 * 60_000;
 
-// Ripiego se il localStorage non c'è (navigazione privata): nella stessa sessione non si ripete.
+// Ripiego se il localStorage non c'è (navigazione privata): separato per account (`userId:key`).
 const firedHere = new Set<string>();
+const firedStorageKey = (userId?: string | null) => (userId ? `${FIRED_STORAGE_KEY}:${userId}` : FIRED_STORAGE_KEY);
+const firedMemKey = (userId: string | null | undefined, key: string) => `${userId ?? "local"}:${key}`;
 
-const readFired = (): Record<string, number> => {
+const readFired = (userId?: string | null): Record<string, number> => {
   try {
-    return parseFired(window.localStorage.getItem(FIRED_STORAGE_KEY));
+    return parseFired(window.localStorage.getItem(firedStorageKey(userId)));
   } catch {
     return {};
   }
 };
 
-const writeFired = (fired: Record<string, number>) => {
+const writeFired = (fired: Record<string, number>, userId?: string | null) => {
   try {
-    window.localStorage.setItem(FIRED_STORAGE_KEY, JSON.stringify(fired));
+    window.localStorage.setItem(firedStorageKey(userId), JSON.stringify(fired));
   } catch {
     // spazio pieno o storage bloccato: resta il ripiego in memoria
   }
@@ -123,9 +126,11 @@ export function EventReminderWatcher() {
       return events;
     }
   }, [events, examPlans, reminders, groupSessions]);
-  // Prima della lettura dei gruppi non si sa se un appello scelto c'è ancora o è stato spostato: niente «persi» dalla copia.
+  // Prima della lettura dei gruppi non si sa se un appello scelto c'è ancora o è stato spostato: niente «persi» o scatti dalla copia.
+  const session = useCloudSession();
+  const userId = session?.user.id ?? null;
   const groupState = useGroupExamStore(useShallow((state) => ({ ready: state.ready, available: state.available, viewerId: state.viewerId })));
-  const confirmed = groupExamsConfirmed(groupState, getCloudSyncState().session?.user.id);
+  const confirmed = groupExamsConfirmed(groupState, userId ?? undefined);
   // Promemoria con l'app chiusa: le righe sul server seguono eventi e preferenze (solo con un account).
   useEffect(() => {
     if (!cloudConfigured) return undefined;
@@ -165,13 +170,14 @@ export function EventReminderWatcher() {
     if (!ready) return undefined;
     /** Notifica in app (e, se `system`, di sistema) di un promemoria non ancora avvisato. */
     const notify = (item: PlannedReminder, nowMs: number, system: boolean) => {
-      if (firedHere.has(item.key)) return;
-      const fired = readFired();
+      const memKey = firedMemKey(userId, item.key);
+      if (firedHere.has(memKey)) return;
+      const fired = readFired(userId);
       if (fired[item.key]) return;
       const title = (item.title ?? "").trim() || EVENT_REMINDER_TEXT.untitled;
       const body = plannedReminderWhenText(item, new Date(nowMs));
-      firedHere.add(item.key);
-      writeFired(pruneFired({ ...fired, [item.key]: nowMs }, nowMs));
+      firedHere.add(memKey);
+      writeFired(pruneFired({ ...fired, [item.key]: nowMs }, nowMs), userId);
       // Datata all'ora del promemoria, non di adesso: con la sync, una lettura o un'eliminazione fatta
       // dopo su un altro dispositivo è più recente e vince (e nell'elenco sta al suo posto).
       const createdAt = new Date(Math.min(item.at, nowMs)).toISOString();
@@ -184,14 +190,14 @@ export function EventReminderWatcher() {
     try {
       const now = new Date();
       const nowMs = now.getTime();
-      plan = planReminders(sources, now);
+      plan = dropUnconfirmedGroupReminders(planReminders(sources, now), confirmed);
       // Persi ad app chiusa: solo nella campanella (niente notifica di sistema), i più recenti non ancora
       // avvisati, una volta. Gli altri si ricordano come avvisati, anche dopo un riavvio.
-      const fired = readFired();
-      const { show, skip } = splitMissed(dropUnconfirmedGroupReminders(missedReminders(sources, now), confirmed), (key) => firedHere.has(key) || Boolean(fired[key]));
+      const fired = readFired(userId);
+      const { show, skip } = splitMissed(dropUnconfirmedGroupReminders(missedReminders(sources, now), confirmed), (key) => firedHere.has(firedMemKey(userId, key)) || Boolean(fired[key]));
       if (skip.length) {
-        for (const item of skip) firedHere.add(item.key);
-        writeFired(pruneFired({ ...fired, ...Object.fromEntries(skip.map((item) => [item.key, nowMs])) }, nowMs));
+        for (const item of skip) firedHere.add(firedMemKey(userId, item.key));
+        writeFired(pruneFired({ ...fired, ...Object.fromEntries(skip.map((item) => [item.key, nowMs])) }, nowMs), userId);
       }
       for (const item of show) notify(item, nowMs, false);
     } catch {

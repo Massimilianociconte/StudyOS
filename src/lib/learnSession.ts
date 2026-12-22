@@ -141,7 +141,8 @@ export const buildQueue = (
   const pool = options.exclude?.size ? cards.filter((card) => !options.exclude?.has(card.id)) : cards;
   const classified = pool.map((card) => ({ card, state: states.get(card.id), info: classifyCard(states.get(card.id), now) }));
   const byUrgency = (a: (typeof classified)[number], b: (typeof classified)[number]) => reviewPriority(a.state) - reviewPriority(b.state) || inDeckOrder(a.card, b.card);
-  const byLapses = (a: (typeof classified)[number], b: (typeof classified)[number]) => (b.state?.lapses ?? 0) - (a.state?.lapses ?? 0) || inDeckOrder(a.card, b.card);
+  const byLapses = (a: (typeof classified)[number], b: (typeof classified)[number]) =>
+    (b.state?.lapses ?? 0) - (a.state?.lapses ?? 0) || (a.state?.ease ?? 2.5) - (b.state?.ease ?? 2.5) || inDeckOrder(a.card, b.card);
   let picked: typeof classified;
   switch (options.filter) {
     case "today":
@@ -197,6 +198,7 @@ export const waitLabel = (ms: number) => {
   const minutes = Math.max(1, Math.round(ms / 60_000));
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.round(minutes / 60);
+  if (hours >= 22 && hours <= 26) return "1 giorno";
   if (hours < 24) return hours === 1 ? "1 ora" : `${hours} ore`;
   const days = Math.round(hours / 24);
   if (days < 45) return days === 1 ? "1 giorno" : `${days} giorni`;

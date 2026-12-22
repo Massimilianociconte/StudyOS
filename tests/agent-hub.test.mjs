@@ -287,15 +287,16 @@ test("hub: /register e /authorize aperti a tutti non si riempiono per sempre", a
   const agent = hub();
   const attacker = "https://attacker.example/cb";
   const real = "https://claude.ai/api/mcp/auth_callback";
-  const register = async (callback = attacker, name = "x") => ask(agent, "/register", {
+  let seq = 0;
+  const register = async (callback = attacker, name = "x", ip = `198.51.100.${(seq += 1) % 250}`) => ask(agent, "/register", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "cf-connecting-ip": ip },
     body: JSON.stringify({ redirect_uris: [callback], client_name: name })
   });
-  const registerId = async (callback, name) => (await (await register(callback, name)).json()).client_id;
-  const authorize = (id, callback = attacker) => ask(agent, `/authorize?${new URLSearchParams({
+  const registerId = async (callback, name, ip) => (await (await register(callback, name, ip)).json()).client_id;
+  const authorize = (id, callback = attacker, ip = `203.0.113.${(seq += 1) % 250}`) => ask(agent, `/authorize?${new URLSearchParams({
     client_id: id, redirect_uri: callback, response_type: "code", code_challenge: "x".repeat(43), code_challenge_method: "S256"
-  })}`);
+  })}`, { headers: { "cf-connecting-ip": ip } });
 
   // Chiunque riempie i 20 consensi aperti (4 client x 5): chi si collega davvero entra lo stesso,
   // al posto del consenso più vecchio dell'attaccante (prima: 429, rinnovabile per sempre).
@@ -341,12 +342,14 @@ test("hub: /register e /authorize aperti a tutti non si riempiono per sempre", a
   assert.equal(agent.exportState().oauth.clients.length, 50);
   assert.ok(agent.exportState().oauth.clients.some((client) => client.clientId === fresh), "il client con un consenso aperto resta");
 
-  // «Scollega gli assistenti di tutti» nell'app toglie anche i client registrati. Senza scope e
-  // senza dire di quale browser è (app di prima) la revoca non tocca niente.
+  // «Scollega gli assistenti di tutti» nell'app: vietato con token di un singolo browser (403), ammesso con token legacy.
   const anonymous = await ask(agent, "/oauth/revoke", { method: "POST", headers: site, body: JSON.stringify({ token }) });
   assert.equal(anonymous.status, 400);
   assert.equal(agent.exportState().oauth.clients.length, 50);
-  const revoked = await ask(agent, "/oauth/revoke", { method: "POST", headers: site, body: JSON.stringify({ token, scope: "all" }) });
+  const browserAll = await ask(agent, "/oauth/revoke", { method: "POST", headers: site, body: JSON.stringify({ token, scope: "all" }) });
+  assert.equal(browserAll.status, 403);
+  assert.equal(agent.exportState().oauth.clients.length, 50);
+  const revoked = await ask(agent, "/oauth/revoke", { method: "POST", headers: site, body: JSON.stringify({ token: agent.bridgeToken, scope: "all" }) });
   assert.equal(revoked.status, 200);
   assert.equal(agent.exportState().oauth.clients.length, 0);
   assert.equal((await register()).status, 201);
@@ -386,13 +389,13 @@ test("hub: il blocco dei tentativi di collegamento conta solo gli ultimi 10 minu
 
   // Uno stato di prima (solo contatore e scadenza del blocco): il blocco dura fino alla scadenza scritta.
   const legacy = hub();
-  legacy.importState({ ...saved, pairFailureTimes: undefined, pairFailures: 40, pairLockedUntil: clock.now + minutes(3) });
+  legacy.importState({ ...saved, pairFailureByIp: undefined, pairFailureTimes: undefined, pairFailures: 40, pairLockedUntil: clock.now + minutes(3) });
   const pairLegacy = (code) => ask(legacy, "/pair", { method: "POST", headers: site, body: JSON.stringify({ code }) });
   assert.equal((await pairLegacy(key)).status, 429);
   clock.now += minutes(3) + 1;
   assert.equal((await pairLegacy(key)).status, 200);
   const stale = hub();
-  stale.importState({ ...saved, pairFailureTimes: undefined, pairFailures: 40, pairLockedUntil: clock.now - 1 });
+  stale.importState({ ...saved, pairFailureByIp: undefined, pairFailureTimes: undefined, pairFailures: 40, pairLockedUntil: clock.now - 1 });
   assert.equal((await ask(stale, "/pair", { method: "POST", headers: site, body: JSON.stringify({ code: key }) })).status, 200);
   clock.now = Date.now();
 });

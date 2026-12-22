@@ -11,7 +11,7 @@ import type { DayRangeItem } from "../../lib/calendarLayout";
 import { formatDateField, todayYmd } from "../../lib/datePicker";
 import { sanitizeTypeColorOverrides, themeTone, type EventTheme } from "../../lib/eventColors";
 import { subjectColor } from "../../lib/selectors";
-import { allDayEventLabel, canDrag, editOccurrence, pointerPoint, sharedOutline, sharedOutlineClass } from "./shared";
+import { allDayEventLabel, canDrag, editOccurrence, eventOrigin, ORIGIN_SHORT_LABEL, pointerPoint, sharedOutline, sharedOutlineClass } from "./shared";
 import type { CalendarOccurrence, Handlers, ShownEvent, Subjects } from "./types";
 
 /**
@@ -106,7 +106,8 @@ export function EventBar({
   detail,
   style,
   className = "",
-  onDragStart
+  onDragStart,
+  showOrigin = false
 }: {
   item: CalendarOccurrence;
   handlers: Handlers;
@@ -118,11 +119,17 @@ export function EventBar({
   className?: string;
   /** Solo dove la barra si può trascinare su un altro giorno (Mese). */
   onDragStart?: (event: ReactDragEvent<HTMLButtonElement>) => void;
+  /** Mostra un breve badge di origine (Google Cal / G Tasks) nei pannelli ampi. */
+  showOrigin?: boolean;
 }) {
   const paint = useEventPaint()(item, handlers.subjects);
   const draggable = Boolean(onDragStart) && canDrag(item);
+  const origin = eventOrigin(item);
+  const isExternal = origin === "gcal" || origin === "gtask";
+  const isDone = item.status === "done";
   // Ricorrenze: gli anni compiuti, se non c'è già "giorno 2 di 3".
   const extra = detail ?? (occasionText(item) || undefined);
+  const originTitle = origin !== "native" ? ` · ${ORIGIN_SHORT_LABEL[origin]}` : "";
   return (
     <button
       type="button"
@@ -142,24 +149,53 @@ export function EventBar({
       onMouseEnter={(event) => handlers.onPreviewEvent(item, pointerPoint(event))}
       onMouseMove={(event) => handlers.onPreviewMove(pointerPoint(event))}
       onMouseLeave={handlers.onPreviewHide}
-      className={`flex min-h-6 w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-left text-[11px] font-black leading-tight hover:brightness-110 ${
-        roundStart ? "rounded-l-[8px]" : ""
-      } ${roundEnd ? "rounded-r-[8px]" : ""} ${item.status === "done" ? "opacity-75" : ""} ${sharedOutlineClass(item)} ${className}`}
-      style={{ background: paint.style.background, color: paint.style.text, boxShadow: `inset 3px 0 0 ${roundStart ? paint.style.border : "transparent"}`, ...sharedOutline(item), ...style }}
-      title={`${item.title} · ${spanText(item) ?? allDayEventLabel(item)}`}
+      className={`flex min-h-6 w-full min-w-0 items-center gap-1.5 px-2 py-0.5 text-left text-[11px] leading-tight hover:brightness-110 ${
+        isExternal ? "font-bold" : "font-black"
+      } ${roundStart ? "rounded-l-[8px]" : ""} ${roundEnd ? "rounded-r-[8px]" : ""} ${
+        isDone ? "opacity-55" : ""
+      } ${sharedOutlineClass(item)} ${className}`}
+      style={{
+        background: origin === "gtask" ? "var(--surface-soft)" : paint.style.background,
+        color: origin === "gtask" ? "var(--text)" : paint.style.text,
+        boxShadow:
+          origin === "gtask"
+            ? `inset 0 0 0 1px color-mix(in srgb, ${paint.style.border} 42%, var(--border))`
+            : `inset 3px 0 0 ${roundStart ? paint.style.border : "transparent"}`,
+        ...sharedOutline(item),
+        ...style
+      }}
+      title={`${item.title} · ${spanText(item) ?? allDayEventLabel(item)}${originTitle}`}
     >
-      <TypeIcon paint={paint} />
+      {origin === "gtask" ? (
+        <span
+          aria-hidden="true"
+          className="grid h-3.5 w-3.5 shrink-0 place-items-center rounded-full border-[1.5px]"
+          style={{
+            borderColor: paint.style.border,
+            background: isDone ? paint.style.border : "transparent"
+          }}
+        >
+          {isDone ? <Icon name="Check" className="h-2.5 w-2.5 text-[#10131d]" /> : null}
+        </span>
+      ) : (
+        <TypeIcon paint={paint} />
+      )}
       {item.sharedFrom ? <SharedMark origin={item.sharedFrom} compact /> : null}
       {/* Il testo in più segue il titolo nella stessa riga: se manca spazio si taglia lui, non il titolo. */}
-      <span className="min-w-0 truncate">
+      <span className={`min-w-0 flex-1 truncate ${isDone && origin === "gtask" ? "line-through text-[var(--muted)]" : ""}`}>
         {item.recurring ? (
           <span role="img" aria-label={CALENDAR_VIEW_TEXT.recurring}>
             ↻{" "}
           </span>
         ) : null}
         {item.title}
-        {extra ? <span className={`font-bold ${item.status === "done" ? "" : "opacity-80"}`}> · {extra}</span> : null}
+        {extra ? <span className={`font-bold ${isDone ? "" : "opacity-80"}`}> · {extra}</span> : null}
       </span>
+      {showOrigin && isExternal ? (
+        <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text)_10%,transparent)] px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide opacity-80">
+          {origin === "gtask" ? "Tasks" : "GCal"}
+        </span>
+      ) : null}
     </button>
   );
 }

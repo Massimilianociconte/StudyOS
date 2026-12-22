@@ -1633,9 +1633,14 @@ begin
       -- parola, mai un pezzo di indirizzo (i nomi nuovi non superano 120: trigger studyos_groups_name_limit).
       select jsonb_agg(jsonb_build_object('id', g.id, 'name', public.studyos_hide_emails(
           public.studyos_cut_at_run(g.name, 120))) order by g.name, g.id)
-      from public.studyos_groups as g
-      join public.studyos_group_members as m on m.group_id = g.id and m.user_id = v_me
-      where g.id ~ '^[A-Za-z0-9_-]{1,120}$'), '[]'::jsonb),
+      from (
+        select x.id, x.name
+        from public.studyos_groups as x
+        join public.studyos_group_members as m on m.group_id = x.id and m.user_id = v_me
+        where x.id ~ '^[A-Za-z0-9_-]{1,120}$'
+        order by x.name, x.id
+        limit 200
+      ) as g), '[]'::jsonb),
     'sessions', coalesce((
       select jsonb_agg(jsonb_build_object(
           'id', s.id, 'group_id', s.group_id,
@@ -1679,10 +1684,14 @@ begin
             else coalesce(o.agent_deleted_by_name, '[email nascosta]') end,
           'created_at', o.created_at, 'updated_at', o.updated_at,
           'mine', o.created_by = v_me) order by o.target_kind, o.target_id)
-      from public.studyos_group_catalog_overrides as o
-      where o.deleted_at is null
-        and o.group_id ~ '^[A-Za-z0-9_-]{1,120}$'
-        and o.group_id in (select group_id from public.studyos_group_members where user_id = v_me)), '[]'::jsonb)
+      from (
+        select * from public.studyos_group_catalog_overrides
+        where deleted_at is null
+          and group_id ~ '^[A-Za-z0-9_-]{1,120}$'
+          and group_id in (select group_id from public.studyos_group_members where user_id = v_me)
+        order by target_kind, target_id
+        limit 2000
+      ) as o), '[]'::jsonb)
   );
 end;
 $$;

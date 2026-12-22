@@ -73,7 +73,7 @@ test("iscrizioni in chiusura, già superato, due scelti", () => {
   assert.deepEqual(codes(report), ["registration_closing"]);
   report = checkConsistency(withGroup([s], { plans: [plan(s, { status: "registered" })] }));
   assert.deepEqual(codes(report), []);
-  const passed = { id: "x0", subjectId: "sub_farm", date: "2026-06-10T08:00:00Z", grade: 28, archived: false };
+  const passed = { id: "x0", subjectId: "sub_farm", date: "2026-06-10T08:00:00Z", status: "done", grade: 28, archived: false };
   report = checkConsistency(withGroup([s], { plans: [plan(s, { status: "registered" })], exams: [passed] }));
   assert.ok(codes(report).includes("passed_but_selected_future"));
   const oral = session({ id: "gexam_o1", kind: "orale", exam_date: "2027-01-20", registration_closes: null });

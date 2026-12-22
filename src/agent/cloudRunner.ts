@@ -23,6 +23,7 @@
 //   si legge con studyos_approval_status;
 // - timer di studio: lo stato dell'account nel cloud (studyos_timer_states), lo stesso dell'app.
 
+import { cloudSlug } from "./accounts";
 import { CLOUD_DEFERRED, CLOUD_UNAVAILABLE, findAgentTool, toolSummary } from "./catalog";
 import { ALL_GROUPS, GROUP_TYPES, groupOfType, groupsForTool, type DataGroup } from "./cloudGroups";
 import { configureAgentRuntime, executeAgentTool, groupSyncLoader, splitPagesResult } from "./execute";
@@ -92,15 +93,21 @@ export interface CloudBackend {
   sleep?: (ms: number) => Promise<void>;
 }
 
+export type CloudVerifyResult =
+  | "ok"
+  | "revoked"
+  | "offline"
+  | { status: "ok"; accountName?: string; accountSlug?: string };
+
 export interface CloudRunner {
   run: (grant: CloudGrant, name: string, args: Record<string, unknown>) => Promise<AgentCallResult>;
   /** Dimentica la cache di un permesso (revoca, nuovo consenso). */
   forget: (secret: string) => void;
   /**
-   * Il permesso vale? Una lettura vuota (solo le righe cambiate da adesso, al più una): prima di
-   * emettere un codice dal consenso, così un permesso sbagliato non diventa un token che fallisce.
+   * Il permesso vale? Prima di emettere un codice dal consenso, verifica il segreto e (quando
+   * disponibile) il nome profilo/slug dell'account per impedirne l'uso su un altro /u/<slug>/mcp.
    */
-  verify: (grant: CloudGrant) => Promise<"ok" | "revoked" | "offline">;
+  verify: (grant: CloudGrant) => Promise<CloudVerifyResult>;
 }
 
 interface PulledRow {
@@ -242,7 +249,7 @@ const GROUPS_REQUIRED: ReadonlySet<string> = new Set([
   "studyos_delete_group_resource",
   "studyos_list_shares"
 ]);
-const SHARING_REQUIRED: ReadonlySet<string> = new Set(["studyos_list_shares", "studyos_list_shared_items"]);
+const SHARING_REQUIRED: ReadonlySet<string> = new Set(["studyos_list_shares", "studyos_list_shared_items", "studyos_merge_subjects"]);
 
 /** Strumenti di flashcard e quiz che leggono anche le raccolte condivise da altre persone (learningShared.ts). */
 const LEARNING_SHARED_TOOLS: ReadonlySet<string> = new Set([
@@ -266,7 +273,7 @@ export const sharedTypesFor = (name: string, groups: readonly DataGroup[]): stri
   return undefined;
 };
 
-export const TIMER_TOOLS: ReadonlySet<string> = new Set(["studyos_timer_status", "studyos_timer_control"]);
+export const TIMER_TOOLS: ReadonlySet<string> = new Set(["studyos_timer_status", "studyos_timer_control", "studyos_merge_subjects"]);
 
 /** Attesa di una conferma nell'app: come il connettore principale, ma entro i limiti di una richiesta del Worker. */
 const APPROVAL_POLL_MS = 2_500;
@@ -494,9 +501,13 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
     try {
       if (fresh.length) await pullGroups(secret, cache, fresh, null);
       if (known.length) {
-        const cursors = known.map((group) => cache.cursors.get(group) ?? null);
-        const oldest = cursors.includes(null) ? null : (cursors as string[]).sort()[0];
-        await pullGroups(secret, cache, known, oldest ? new Date(Date.parse(oldest) - CURSOR_OVERLAP_MS).toISOString() : null);
+        const emptyKnown = known.filter((group) => !cache.cursors.get(group));
+        const populatedKnown = known.filter((group) => Boolean(cache.cursors.get(group)));
+        if (emptyKnown.length) await pullGroups(secret, cache, emptyKnown, null);
+        if (populatedKnown.length) {
+          const oldest = populatedKnown.map((group) => cache.cursors.get(group) as string).sort()[0];
+          await pullGroups(secret, cache, populatedKnown, new Date(Date.parse(oldest) - CURSOR_OVERLAP_MS).toISOString());
+        }
       }
     } catch (error) {
       if (!(error instanceof MissingFunctionError)) throw error;
@@ -534,6 +545,7 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
     const sized = ordered.map((row) => ({ row, size: encoder.encode(JSON.stringify(row)).length }));
     let accepted = 0;
     let refused = 0;
+    let refusedSession = false;
     const refusedIds = new Set<string>();
     for (const batch of chunkBySize(sized, (item) => item.size, PUSH_MAX_BYTES, PUSH_MAX_ROWS)) {
       const results = await pushBatch(secret, batch.map((item) => item.row), tool, callId);
@@ -547,10 +559,11 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
         } else {
           refused += 1;
           refusedIds.add(row.entity_id);
+          if (row.entity_type === "studySession") refusedSession = true;
         }
       }
     }
-    return { accepted, refused, refusedIds };
+    return { accepted, refused, refusedSession, refusedIds };
   };
 
   /** Appelli e correzioni dei gruppi dell'account nello store in memoria. Script non eseguito = non attivi. */
@@ -758,11 +771,11 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
    * Ritorna lo stato letto (prima di chiuderli), che se dopo lo strumento è un altro va salvato, e il suo
    * changedAt nel database (null = nessuna riga): la scrittura vale solo se è ancora quello.
    */
-  const loadTimer = async (secret: string): Promise<TimerRead> => {
+  const loadTimer = async (secret: string, settle = true): Promise<TimerRead> => {
     const raw = await rpc<unknown>("studyos_agent_timer_get", { p_secret: secret });
     const timer = isRecord(raw) ? normalizeTimer(raw) : defaultTimer();
     useStudyStore.setState({ timer, timerReview: false });
-    useStudyStore.getState().settleStudyTimer();
+    if (settle) useStudyStore.getState().settleStudyTimer();
     const expected = isRecord(raw) ? (typeof raw.changedAt === "number" && Number.isFinite(raw.changedAt) ? Math.floor(raw.changedAt) : 0) : null;
     return { timer, expected };
   };
@@ -803,7 +816,7 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
     const markLost = () => {
       lost = true;
     };
-    let timer: TimerRead | null = null;
+    const timerBox: { current: TimerRead | null } = { current: null };
     let result: AgentCallResult;
     let after: CollectionsState & { timer: TimerState };
     try {
@@ -813,12 +826,14 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
       const me = GROUP_TABLE_TOOLS.has(name) ? await optional(GROUPS_REQUIRED.has(name), () => loadGroups(grant.secret), "") : "";
       const sharedTypes = sharedTypesFor(name, groups);
       if (sharedTypes !== undefined) await optional(SHARING_REQUIRED.has(name), () => loadSharing(grant.secret, sharedTypes), undefined);
-      if (TIMER_TOOLS.has(name)) timer = await loadTimer(grant.secret);
       const writer = remoteGroupExamWriter(grant.secret, markLost);
       const board = remoteGroupSync(grant.secret, me, markLost);
       groupExamWriterLoader.load = async () => writer;
       groupSyncLoader.load = async () => board;
-      result = await withZonedDate(grant.timeZone, () => executeAgentTool(name, args));
+      result = await withZonedDate(grant.timeZone, async () => {
+        if (TIMER_TOOLS.has(name)) timerBox.current = await loadTimer(grant.secret, name !== "studyos_merge_subjects");
+        return executeAgentTool(name, args);
+      });
       after = useStudyStore.getState() as unknown as CollectionsState & { timer: TimerState };
     } finally {
       groupExamWriterLoader.load = original.exams;
@@ -829,6 +844,8 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
       // Lo store torna vuoto anche se la lettura o lo strumento si sono interrotti: niente dati
       // dell'account restano in memoria fino alla prossima esecuzione.
       useStudyStore.setState({ ...emptyCollections(), timer: defaultTimer(), timerReview: false });
+      // persistence.ts non espone un getter: il runner gira solo nel Worker/CLI dove la sospensione è sua.
+      setPersistenceSuspended(false);
     }
 
     const rows = plannedRows(before, after, (type, id) => cache.rows.get(keyOf(type, id)));
@@ -837,6 +854,7 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
     if (name === "studyos_add_group_resource" && result.ok && result.data.shared === false) return fail("failed", CLOUD_TEXT.resourceNotSaved);
     // Leggere il timer non salva niente: i blocchi finiti li chiude l'app (stesse sessioni, stessi id).
     if (name === "studyos_timer_status") return result;
+    const timer = timerBox.current;
     let written: TimerState | null = null;
     if (timer && timerAfter !== timer.timer) {
       // Sempre dopo lo stato letto, anche se l'orologio di un dispositivo è avanti rispetto al server.
@@ -849,10 +867,11 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
 
     // Il timer è già cambiato ma le sessioni non sono arrivate: si rimette com'era, così l'azione si può
     // ripetere (altrimenti un «finish» perso lascerebbe il timer azzerato senza la sessione).
-    const restoreTimer = async () => {
-      if (!timer || !written) return;
+    const restoreTimer = async (): Promise<boolean> => {
+      if (!timer || !written) return true;
       const changedAt = (written.changedAt ?? 0) + 1;
-      await putTimer(grant.secret, { ...timer.timer, changedAt }, Math.floor(written.changedAt ?? 0)).catch(() => null);
+      const restored = await putTimer(grant.secret, { ...timer.timer, changedAt }, Math.floor(written.changedAt ?? 0)).catch(() => null);
+      return restored !== null;
     };
     // Un id per richiesta: tutte le push di questa chiamata finiscono nella stessa voce del registro.
     let pushed: Awaited<ReturnType<typeof push>>;
@@ -862,10 +881,13 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
       await restoreTimer();
       throw error;
     }
-    const { accepted, refused, refusedIds } = pushed;
+    const { accepted, refused, refusedSession, refusedIds } = pushed;
     if (!refused) return result;
-    if (!accepted) await restoreTimer();
+    const timerRestored = !accepted || refusedSession ? await restoreTimer() : true;
     await refresh(grant.secret, cache, groups).catch(() => caches.delete(grant.secret));
+    if (!timerRestored) {
+      return fail("failed", `${CLOUD_TEXT.conflict(refused, accepted > 0)} Il timer non è stato ripristinato automaticamente: controllalo in StudyOS.`);
+    }
     return perItemConflicts(result, refusedIds) ?? fail("failed", CLOUD_TEXT.conflict(refused, accepted > 0));
   };
 
@@ -1062,10 +1084,23 @@ export const createCloudRunner = (backend: CloudBackend): CloudRunner => {
     forget: (secret) => {
       caches.delete(secret);
     },
-    verify: async (grant) => {
+    verify: async (grant): Promise<CloudVerifyResult> => {
       try {
-        await rpc("studyos_agent_pull", { p_secret: grant.secret, p_since: new Date(now()).toISOString(), p_offset: 0, p_limit: 1 });
-        return "ok";
+        let rows: PulledRow[];
+        try {
+          rows = await rpc<PulledRow[]>("studyos_agent_pull", { p_secret: grant.secret, p_since: null, p_offset: 0, p_limit: 10, p_types: ["preferences"] });
+        } catch (error) {
+          if (!(error instanceof MissingFunctionError)) throw error;
+          // Fallback: agent.sql di prima senza p_types — verifica comunque il segreto.
+          await rpc("studyos_agent_pull", { p_secret: grant.secret, p_since: new Date(now()).toISOString(), p_offset: 0, p_limit: 1 });
+          return "ok";
+        }
+        if (!Array.isArray(rows)) return "ok";
+        const pref = rows.find((row) => !row.deleted && row.entity_type === "preferences" && row.entity_id === "main");
+        const displayName = pref && isRecord(pref.payload) && typeof pref.payload.displayName === "string" ? pref.payload.displayName.trim() : "";
+        if (!displayName) return "ok";
+        const slug = cloudSlug(encodeURIComponent(displayName));
+        return slug ? { status: "ok", accountName: displayName, accountSlug: slug } : "ok";
       } catch (error) {
         return error instanceof GrantError ? "revoked" : "offline";
       }

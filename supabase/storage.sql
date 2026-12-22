@@ -101,6 +101,7 @@ with check (
   bucket_id = 'studyos-files'
   and (storage.foldername(name))[1] = (select auth.uid()::text)
   and array_length(storage.foldername(name), 1) = 1
+  and name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[A-Za-z0-9_-]{1,128}$'
 );
 
 drop policy if exists studyos_files_update on storage.objects;
@@ -114,6 +115,7 @@ with check (
   bucket_id = 'studyos-files'
   and (storage.foldername(name))[1] = (select auth.uid()::text)
   and array_length(storage.foldername(name), 1) = 1
+  and name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[A-Za-z0-9_-]{1,128}$'
 );
 
 drop policy if exists studyos_files_delete on storage.objects;

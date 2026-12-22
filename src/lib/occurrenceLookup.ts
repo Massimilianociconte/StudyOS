@@ -3,7 +3,7 @@
 // Puro e leggero: lo usa anche l'agente, che sta nel bundle iniziale.
 import type { CalendarEvent } from "../types";
 import { allDayDays, allDaySpan, allDayTimes, expandEvents, isOccurrenceRow, occurrenceId, type EventOccurrence } from "./repeat";
-import { civilAddDays, civilDateOf, civilDaysBetween, isCivilDate, isValidTimeZone, localMidnight } from "./tz";
+import { civilAddDays, civilDateOf, civilDaysBetween, civilFromParts, isCivilDate, isValidTimeZone, localMidnight, parseCivil, utcToZonedParts, zonedToUtc } from "./tz";
 
 /**
  * Occorrenza `date` (YYYY-MM-DD, nel fuso della serie) dell'evento `id`: la serie o, se quel giorno
@@ -46,6 +46,13 @@ export const shiftPatchDays = (
     }
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
+    if (valid) {
+      const parts = utcToZonedParts(date.getTime(), valid);
+      const shifted = parseCivil(civilAddDays(civilFromParts(parts.year, parts.month, parts.day), days));
+      if (shifted) {
+        return zonedToUtc([shifted.year, shifted.month, shifted.day, parts.hour, parts.minute, parts.second, parts.millisecond], valid).toISOString();
+      }
+    }
     date.setDate(date.getDate() + days);
     return date.toISOString();
   };

@@ -525,7 +525,14 @@ export const localResetGuard = () => {
 };
 
 /** Chiavi di `meta` che uno svuotamento del dispositivo toglie (clearAllLocalData). */
-export const LOCAL_RESET_META_PREFIXES = ["cloud:cursor:", "cloud:migrated:", "share:", "gexam-seen:"] as const;
+export const LOCAL_RESET_META_PREFIXES = [
+  "cloud:cursor:",
+  "cloud:migrated:",
+  "cloud:merged:",
+  "cloud:switchAsked",
+  "share:",
+  "gexam-seen:"
+] as const;
 export const isLocalResetMetaKey = (key: string) => LOCAL_RESET_META_PREFIXES.some((prefix) => key.startsWith(prefix));
 
 export const clearAllLocalData = async () => {

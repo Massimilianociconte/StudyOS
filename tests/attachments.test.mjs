@@ -442,7 +442,7 @@ test("M2: il server non riporta «local» su una riga viva già «cloud» (push 
   assert.match(push, /and not s\.deleted and s\.payload->>'storedFile' = 'cloud'/);
   const agent = read("supabase/agent.sql");
   const loop = bodyOf(agent, "foreach v_key in array array['dataUrl', 'cover', 'avatarDataUrl', 'storedFile'] loop", "end loop;");
-  assert.match(loop, /elsif v_key = 'storedFile' and v_payload->>v_key = 'local' and v_current->>v_key = 'cloud'/);
+  assert.match(loop, /if v_key = 'storedFile' then[\s\S]*v_current->>v_key = 'cloud'[\s\S]*v_payload->>v_key <> 'cloud'[\s\S]*jsonb_set\(v_payload, array\[v_key\], '"cloud"'::jsonb\)/);
   assert.match(loop, /not coalesce\(v_current_deleted, false\)/);
   assert.match(read("supabase/verify.sql"), /as stored_file_guard_ready/);
 });

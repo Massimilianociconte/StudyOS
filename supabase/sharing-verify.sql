@@ -52,7 +52,12 @@ select
     as triggers_ready,
   -- Valori scritti da chi riceve (chiavi protette, colori e link sicuri): funzione e trigger.
   to_regprocedure('public.studyos_recipient_payload(text,jsonb,jsonb)') is not null
-    and exists (select 1 from pg_trigger where tgname = 'studyos_items_recipient_values') as recipient_values_ready,
+    and exists (
+      select 1 from pg_trigger
+      where tgrelid = to_regclass('public.studyos_items')
+        and tgname = 'studyos_items_recipient_values'
+        and tgenabled <> 'D'
+    ) as recipient_values_ready,
   -- Cronologia leggera: copertine, file e sourceUid restano solo nelle eliminazioni. Anche il trigger
   -- deve essere quello nuovo: con il vecchio i dati sembrano a posto finché nessuno modifica nulla.
   to_regprocedure('public.studyos_without_protected(jsonb)') is not null

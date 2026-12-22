@@ -81,7 +81,9 @@ create table if not exists public.studyos_push_subscriptions (
 alter table public.studyos_push_subscriptions drop constraint if exists studyos_push_subscriptions_values_check;
 alter table public.studyos_push_subscriptions add constraint studyos_push_subscriptions_values_check
   check (
-    endpoint ~ '^https://' and char_length(endpoint) <= 2048
+    endpoint ~* '^https://(fcm\.googleapis\.com|android\.googleapis\.com|jmt17\.google\.com|updates\.push\.services\.mozilla\.com|push\.services\.mozilla\.com|[a-z0-9-]+(\.[a-z0-9-]+)*\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9-]+(\.[a-z0-9-]+)*\.push\.apple\.com|[a-z0-9-]+(\.[a-z0-9-]+)*\.notify\.windows\.com)(:443)?/'
+    and endpoint !~ '[[:space:][:cntrl:]]'
+    and char_length(endpoint) <= 2048
     and p256dh ~ '^[A-Za-z0-9_-]{80,100}={0,2}$'
     and auth ~ '^[A-Za-z0-9_-]{16,32}={0,2}$'
   );
@@ -349,6 +351,10 @@ declare
 begin
   if auth.uid() is null then
     raise exception 'Accesso richiesto';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('studyos_lookup_u:' || auth.uid()::text, 0));
+  if v_ip is not null then
+    perform pg_advisory_xact_lock(hashtextextended('studyos_lookup_ip:' || v_ip, 0));
   end if;
   delete from public.studyos_person_lookups l where l.at < now() - interval '1 hour';
   if (
@@ -665,6 +671,7 @@ begin
   end if;
   perform public.studyos_validate_share_items(p_offers, true);
   perform public.studyos_validate_share_items(coalesce(p_requests, '[]'::jsonb), false);
+  perform pg_advisory_xact_lock(hashtextextended('studyos_share_invite:' || auth.uid()::text, 0));
   if (
     select count(*) from public.studyos_share_invites
     where owner_id = auth.uid() and status = 'pending' and expires_at > now()
@@ -807,6 +814,7 @@ begin
     where id = v_id;
     return jsonb_build_object('id', v_id);
   end if;
+  perform pg_advisory_xact_lock(hashtextextended('studyos_share_invite:' || auth.uid()::text, 0));
   if (
     select count(*) from public.studyos_share_invites
     where owner_id = auth.uid() and status = 'pending' and expires_at > now()
@@ -907,6 +915,25 @@ where code <> '' and (recipient_user_id is not null or recipient_email is not nu
 -- gira prima e toglierebbe gli indirizzi prima che la migrazione li leghi.
 delete from public.studyos_group_invites where recipient_email is not null and recipient_user_id is null;
 update public.studyos_group_invites set recipient_email = null where recipient_email is not null;
+
+-- Stessa pulizia sugli inviti di condivisione legacy (se la colonna esiste): gli inviti per sola email
+-- ancora in attesa non legati a un account vengono fatti scadere (mantenendo status = 'pending' per il
+-- vincolo studyos_share_invites_status_check) prima di svuotare l'indirizzo, così non possono diventare
+-- inviti via link. Idempotente.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'studyos_share_invites' and column_name = 'recipient_email'
+  ) then
+    update public.studyos_share_invites
+    set expires_at = least(expires_at, now()), recipient_email = null
+    where status = 'pending' and recipient_user_id is null and recipient_email is not null;
+    update public.studyos_share_invites
+    set recipient_email = null
+    where recipient_email is not null;
+  end if;
+end $$;
 
 -- ─── Pulizia: nomi presi dalla parte dell'email prima della @ (revisione B4) ─
 -- Fino alla revisione del 12/11/2026 (sera) chi non aveva un nome nel profilo entrava nei gruppi, e
@@ -1057,6 +1084,7 @@ begin
     -- Limite di 30 notifiche all'ora per chi agisce, contro gli inviti ripetuti (invita, annulla,
     -- invita di nuovo) usati per riempire di notifiche un'altra persona. Oltre il limite non parte nulla.
     if auth.uid() is not null then
+      perform pg_advisory_xact_lock(hashtextextended('studyos_push_send:' || auth.uid()::text, 0));
       delete from public.studyos_push_sends x where x.at < now() - interval '1 hour';
       if (select count(*) from public.studyos_push_sends x where x.user_id = auth.uid()) >= 30 then
         return;

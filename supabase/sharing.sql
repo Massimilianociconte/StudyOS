@@ -152,7 +152,7 @@ as $$
     and case p_scope
       when 'barb_exams' then starts_with(coalesce(p_payload->>'sourceUid', ''), 'barb-exam-')
       -- I progressi sono gli esami ancora da sostenere: il libretto (voti) non si condivide.
-      when 'progress' then (p_payload->>'grade') is null and coalesce(p_payload->>'passFail', 'false') <> 'true'
+      when 'progress' then (p_payload->>'grade') is null and not (coalesce(jsonb_typeof(p_payload->'passFail'), '') = 'boolean' and (p_payload->>'passFail')::boolean)
       else true
     end
     and (
@@ -379,7 +379,7 @@ declare
   -- Come NEVER_KEYS in src/agent/shared.ts, tranne il cronometro (lo chiude un cambio di stato).
   v_protected constant text := '^(cover|dataUrl|storedFile|sourceUid|[A-Za-z]*DataUrl|__proto__)$';
 begin
-  if jsonb_typeof(p_new) is distinct from 'object' then
+  if jsonb_typeof(p_new) is distinct from 'object' or octet_length(p_new::text) > 524288 then
     return null;
   end if;
   -- Un campo già salvato non cambia tipo; null da e verso un valore va bene.
@@ -420,6 +420,10 @@ begin
   if (p_new->'tags') is distinct from (v_old->'tags')
      and (
        (coalesce(p_new->'tags', 'null'::jsonb) <> 'null'::jsonb and jsonb_typeof(p_new->'tags') <> 'array')
+       or (jsonb_typeof(p_new->'tags') = 'array' and exists (
+         select 1 from jsonb_array_elements(p_new->'tags') as tag (value)
+         where jsonb_typeof(tag.value) <> 'string'
+       ))
        or coalesce(jsonb_typeof(p_new->'tags') = 'array' and (p_new->'tags') ? 'appello-importato', false)
          <> coalesce(jsonb_typeof(v_old->'tags') = 'array' and (v_old->'tags') ? 'appello-importato', false)
      ) then
@@ -920,6 +924,7 @@ begin
   end if;
   perform public.studyos_validate_share_items(p_offers, true);
   perform public.studyos_validate_share_items(coalesce(p_requests, '[]'::jsonb), false);
+  perform pg_advisory_xact_lock(hashtextextended('studyos_share_invite:' || auth.uid()::text, 0));
   if (
     select count(*) from public.studyos_share_invites
     where owner_id = auth.uid() and status = 'pending' and expires_at > now()
@@ -1247,7 +1252,10 @@ begin
     v_type := v_row->>'entity_type';
     v_id := v_row->>'entity_id';
     v_payload := v_row->'payload';
-    v_deleted := coalesce((v_row->>'deleted')::boolean, false);
+    if (v_row ? 'deleted') and coalesce(jsonb_typeof(v_row->'deleted'), 'null') not in ('boolean', 'null') then
+      raise exception 'Entità di sincronizzazione non valida';
+    end if;
+    v_deleted := case when jsonb_typeof(v_row->'deleted') = 'boolean' then (v_row->>'deleted')::boolean else false end;
     if nullif(v_type, '') is null or nullif(v_id, '') is null
        or jsonb_typeof(v_payload) <> 'object'
        or (v_payload->>'id') is distinct from v_id then

@@ -11,6 +11,7 @@ export const normalizeExternalUrl = (raw: string | null | undefined): string | n
   try {
     const url = new URL(withScheme);
     if (!ALLOWED_PROTOCOLS.has(url.protocol)) return null;
+    if (url.username || url.password) return null;
     if ((url.protocol === "http:" || url.protocol === "https:") && !url.hostname.includes(".") && url.hostname !== "localhost") {
       return null;
     }
@@ -23,9 +24,15 @@ export const normalizeExternalUrl = (raw: string | null | undefined): string | n
 /** href sicuro per il rendering; undefined disattiva il link. */
 export const safeHref = (raw: string | null | undefined) => normalizeExternalUrl(raw) ?? undefined;
 
-/** Allegati incorporati: solo data URL (mai javascript: o altri schemi). */
-export const safeDataUrl = (raw: string | null | undefined) =>
-  typeof raw === "string" && /^data:[\w.+-]+\/[\w.+-]+[;,]/i.test(raw) ? raw : undefined;
+/** Allegati incorporati: solo data URL sicuri (mai javascript:, HTML, XHTML o SVG). */
+const BLOCKED_DATA_MIME = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml)$/i;
+
+export const safeDataUrl = (raw: string | null | undefined) => {
+  if (typeof raw !== "string") return undefined;
+  const match = /^data:([\w.+-]+\/[\w.+-]+)[;,]/i.exec(raw);
+  if (!match || BLOCKED_DATA_MIME.test(match[1])) return undefined;
+  return raw;
+};
 
 /**
  * Copertine mostrate come immagine: solo immagini incorporate (data:image/…), come quelle caricate

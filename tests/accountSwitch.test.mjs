@@ -89,7 +89,7 @@ test("P6 (revisione): una modifica fatta mentre la domanda è aperta non blocca 
   // La domanda aperta si ricorda (anche dopo un ricaricamento) per la coppia di account.
   assert.match(bind, /await setMeta\(metaKeys\.switchAsked, askedPair\);\s*throw new AccountChoiceNeededError\(\);/);
   assert.match(bind, /accountSwitchBlock\(\{ pending, stuck, asked: \(await getMeta<string>\(metaKeys\.switchAsked\)\) === askedPair, choice \}\)/);
-  assert.match(bind, /await deleteMeta\(metaKeys\.switchAsked\);\s*await setMeta\(metaKeys\.boundUser, userId\);/);
+  assert.match(bind, /await db\.meta\.delete\(metaKeys\.switchAsked\);\s*await db\.meta\.put\(\{\s*key:\s*metaKeys\.boundUser,\s*value:\s*userId\s*\}\);/);
   // Il blocco «pending» viene prima della domanda: accountChoice non resta acceso accanto all'errore.
   assert.ok(bind.indexOf('block === "pending"') < bind.indexOf("setState({ accountChoice: true })"));
 });

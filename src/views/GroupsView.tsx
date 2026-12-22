@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { GroupMember, GroupResource, GroupResourceRevision, StudyGroup } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
 import { Button, Drawer, Field, Panel, SectionTitle, Segmented, Tag, inputClass } from "../components/ui";
@@ -63,7 +64,14 @@ const ROLE_LABEL: Record<GroupMember["role"], string> = {
 };
 
 export function GroupsView() {
-  const { studyGroups, groupInvites, groupResources, groupActivities } = useStudyStore();
+  const { studyGroups, groupInvites, groupResources, groupActivities } = useStudyStore(
+    useShallow((state) => ({
+      studyGroups: state.studyGroups,
+      groupInvites: state.groupInvites,
+      groupResources: state.groupResources,
+      groupActivities: state.groupActivities
+    }))
+  );
   const [actor, setActor] = useState<Actor | null>(null);
   // Collegata: «Apri» di una notifica («Sei entrato in …») apre il gruppo anche con Gruppi già aperto.
   const [openId, setOpenId] = useLinkedUiState<string | null>("groups.open", null, { scope: "tab", validate: isNullableString });
@@ -470,7 +478,7 @@ function CreateGroupModal({ actor, needsAccount, onLogin, onClose, onCreated }: 
           />
         ) : (
           <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="soft" onClick={onClose} disabled={busy}>Annulla</Button>
+            <Button variant="soft" onClick={requestClose} disabled={busy}>Annulla</Button>
             <Button variant="primary" icon="Check" onClick={() => void save()} disabled={busy}>{busy ? "Creazione…" : "Crea gruppo"}</Button>
           </div>
         )
@@ -501,7 +509,13 @@ function CreateGroupModal({ actor, needsAccount, onLogin, onClose, onCreated }: 
 }
 
 function GroupDetail({ group, actor, onClose, onNotice, onLogin }: { group: StudyGroup; actor: Actor | null; onClose: () => void; onNotice: (text: string) => void; onLogin: () => void }) {
-  const { groupResources, groupActivities, groupInvites } = useStudyStore();
+  const { groupResources, groupActivities, groupInvites } = useStudyStore(
+    useShallow((state) => ({
+      groupResources: state.groupResources,
+      groupActivities: state.groupActivities,
+      groupInvites: state.groupInvites
+    }))
+  );
   // Collegata: «Apri» di una notifica degli appelli scrive "appelli" anche con il gruppo già aperto.
   const [tab, setTab] = useLinkedUiState<DetailTab>("groups.detailTab", "bacheca", { scope: "tab", validate: oneOf("bacheca", "membri", "attivita", "appelli", "catalogo") });
   const [resourceOpen, setResourceOpen] = useState(false);
@@ -665,7 +679,6 @@ function GroupDetail({ group, actor, onClose, onNotice, onLogin }: { group: Stud
 }
 
 function ResourceRow({ resource, actor, canManage, shared, onEdit }: { resource: GroupResource; actor: Actor | null; canManage: boolean; shared: boolean; onEdit: () => void }) {
-  const store = useStudyStore();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const revisions = resource.revisions ?? [];
@@ -686,9 +699,11 @@ function ResourceRow({ resource, actor, canManage, shared, onEdit }: { resource:
         setError(GROUP_SYNC_TEXT.pinFailed);
         return;
       }
-      await store.toggleResourcePin(resource.id);
+      await useStudyStore.getState().toggleResourcePin(resource.id);
       // Il timbro del server, non quello di questo dispositivo (vedi adoptServerStamp).
       if (pinned) await adoptServerStamp("groupResources", resource.id, pinned.stamp);
+    } catch {
+      setError(GROUP_SYNC_TEXT.pinFailed);
     } finally {
       setBusy(false);
     }
@@ -704,7 +719,9 @@ function ResourceRow({ resource, actor, canManage, shared, onEdit }: { resource:
         setError(GROUP_SYNC_TEXT.deleteResourceFailed);
         return;
       }
-      await store.deleteGroupResource(resource.id);
+      await useStudyStore.getState().deleteGroupResource(resource.id);
+    } catch {
+      setError(GROUP_SYNC_TEXT.deleteResourceFailed);
     } finally {
       setBusy(false);
     }
@@ -751,7 +768,7 @@ function ResourceRow({ resource, actor, canManage, shared, onEdit }: { resource:
               className={`relative grid h-8 w-8 grid-cols-1 place-items-center rounded-full after:absolute after:-inset-1.5 after:content-[''] ${resource.pinned ? "bg-[var(--accent)] text-[#10131d]" : "hover:bg-[var(--surface-strong)]"}`}>
               <Icon name="Pin" className="h-4 w-4" />
             </button>
-            <button type="button" onClick={() => setConfirmDelete(true)} aria-label={`Elimina "${resource.title}" dalla bacheca`} title="Elimina dalla bacheca" className="relative grid h-8 w-8 grid-cols-1 place-items-center rounded-full text-[var(--danger-text)] after:absolute after:-inset-1.5 after:content-[''] hover:bg-[var(--danger-bg)]">
+            <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} aria-label={`Elimina "${resource.title}" dalla bacheca`} title="Elimina dalla bacheca" className="relative grid h-8 w-8 grid-cols-1 place-items-center rounded-full text-[var(--danger-text)] after:absolute after:-inset-1.5 after:content-[''] hover:bg-[var(--danger-bg)] disabled:opacity-50">
               <Icon name="Trash2" className="h-4 w-4" />
             </button>
           </span>
@@ -866,7 +883,6 @@ const leaveGroup = async (group: StudyGroup, me: Pick<GroupMember, "userId" | "d
 };
 
 function MemberRow({ group, member, isOwner, actor, onClose, onNotice, onLeft }: { group: StudyGroup; member: GroupMember; isOwner: boolean; actor: Actor | null; onClose: () => void; onNotice: (text: string) => void; onLeft: (text: string) => void }) {
-  const store = useStudyStore();
   const myId = actor?.userId;
   const isSelf = member.userId === myId;
   const canRemove = isOwner && !isSelf;
@@ -882,9 +898,14 @@ function MemberRow({ group, member, isOwner, actor, onClose, onNotice, onLeft }:
         onNotice(GROUP_SYNC_TEXT.roleFailed(member.displayName));
         return;
       }
-      await store.updateStudyGroup(group.id, { members: group.members.map((m) => (m.userId === member.userId ? { ...m, role } : m)) });
+      const latest = useStudyStore.getState().studyGroups.find((g) => g.id === group.id) ?? group;
+      await useStudyStore.getState().updateStudyGroup(group.id, {
+        members: latest.members.map((m) => (m.userId === member.userId ? { ...m, role } : m))
+      });
       const updated = useStudyStore.getState().studyGroups.find((g) => g.id === group.id);
       if (updated && group.sharedAt) await pushSharedGroup(updated);
+    } catch {
+      onNotice(GROUP_SYNC_TEXT.roleFailed(member.displayName));
     } finally {
       setBusy(false);
     }
@@ -903,8 +924,13 @@ function MemberRow({ group, member, isOwner, actor, onClose, onNotice, onLeft }:
       }
       // In un gruppo condiviso «ha tolto … dal gruppo» lo scrive il server (trigger studyos_group_member_left):
       // la tabella dei membri non manda eventi, la voce in cronologia avvisa subito gli altri membri.
-      await store.updateStudyGroup(group.id, { members: group.members.filter((m) => m.userId !== member.userId) });
+      const latest = useStudyStore.getState().studyGroups.find((g) => g.id === group.id) ?? group;
+      await useStudyStore.getState().updateStudyGroup(group.id, {
+        members: latest.members.filter((m) => m.userId !== member.userId)
+      });
       onNotice(GROUP_SYNC_TEXT.removedMember(member.displayName));
+    } catch {
+      onNotice(GROUP_SYNC_TEXT.removeFailed(member.displayName));
     } finally {
       setBusy(false);
     }
@@ -1186,7 +1212,7 @@ function ResourceModal({ group, actor, resource, onClose }: { group: StudyGroup;
           />
         ) : (
           <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="soft" onClick={onClose} disabled={busy}>Annulla</Button>
+            <Button variant="soft" onClick={requestClose} disabled={busy}>Annulla</Button>
             <Button variant="primary" icon="Check" onClick={() => void save()} disabled={busy}>
               {editing ? (busy ? GROUP_BOARD_TEXT.saving : GROUP_BOARD_TEXT.save) : busy ? "Aggiungo…" : "Aggiungi alla bacheca"}
             </Button>

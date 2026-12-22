@@ -431,7 +431,10 @@ begin
     v_type := v_row->>'entity_type';
     v_id := v_row->>'entity_id';
     v_payload := v_row->'payload';
-    v_deleted := coalesce((v_row->>'deleted')::boolean, false);
+    if (v_row ? 'deleted') and coalesce(jsonb_typeof(v_row->'deleted'), 'null') not in ('boolean', 'null') then
+      raise exception 'Entità di sincronizzazione non valida';
+    end if;
+    v_deleted := case when jsonb_typeof(v_row->'deleted') = 'boolean' then (v_row->>'deleted')::boolean else false end;
     if nullif(v_type, '') is null or nullif(v_id, '') is null or v_type = 'snapshot'
        or jsonb_typeof(v_payload) <> 'object'
        or (v_payload->>'id') is distinct from v_id then
@@ -447,12 +450,23 @@ begin
     for update;
     if not v_deleted and jsonb_typeof(v_current) = 'object' then
       foreach v_key in array array['dataUrl', 'cover', 'avatarDataUrl', 'storedFile'] loop
-        if not (v_payload ? v_key) and (v_current ? v_key) then
+        if v_key = 'storedFile' then
+          -- File già nell'account: «cloud» non torna «local» né si toglie con null/""/valori non validi.
+          if not coalesce(v_current_deleted, false) and v_current->>v_key = 'cloud'
+             and (not (v_payload ? v_key)
+               or coalesce(jsonb_typeof(v_payload->v_key), '') <> 'string'
+               or v_payload->>v_key <> 'cloud') then
+            v_payload := jsonb_set(v_payload, array[v_key], '"cloud"'::jsonb);
+          elsif not (v_payload ? v_key)
+                or coalesce(jsonb_typeof(v_payload->v_key), '') <> 'string'
+                or v_payload->>v_key not in ('local', 'cloud') then
+            v_payload := v_payload - v_key;
+            if not coalesce(v_current_deleted, false) and v_current->>v_key in ('local', 'cloud') then
+              v_payload := v_payload || jsonb_build_object(v_key, v_current->v_key);
+            end if;
+          end if;
+        elsif not (v_payload ? v_key) and (v_current ? v_key) then
           v_payload := v_payload || jsonb_build_object(v_key, v_current->v_key);
-        -- File già nell'account: «cloud» non torna «local» (come in push_studyos_rows, schema.sql).
-        elsif v_key = 'storedFile' and v_payload->>v_key = 'local' and v_current->>v_key = 'cloud'
-              and not coalesce(v_current_deleted, false) then
-          v_payload := v_payload || jsonb_build_object(v_key, 'cloud');
         end if;
       end loop;
     end if;

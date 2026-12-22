@@ -96,14 +96,14 @@ const connect = async (hub, bridgeToken, { name, poller, secret, resource = `${o
 
 const clientExists = (hub, clientId) => hub.exportState().oauth.clients.some((client) => client.clientId === clientId);
 
-/** Due browser collegati con la chiave: stesso token del ponte, un segreto a testa. */
+/** Due browser collegati con la chiave: ciascuno ha il suo token del ponte e il suo segreto. */
 const setup = async () => {
   const hub = makeHub();
   const max = await pair(hub);
   const camilla = await pair(hub);
-  assert.equal(max.token, camilla.token);
+  assert.notEqual(max.token, camilla.token);
   await Promise.all([bridge(hub, "/bridge/poll", { token: max.token, browser: MAX }), bridge(hub, "/bridge/poll", { token: camilla.token, browser: CAMILLA })]);
-  return { hub, token: max.token, maxSecret: max.secret, camillaSecret: camilla.secret };
+  return { hub, token: max.token, maxToken: max.token, camillaToken: camilla.token, maxSecret: max.secret, camillaSecret: camilla.secret };
 };
 
 test("segreto del browser: lo dà /pair o /bridge/secret, ognuno diverso, e l'hub non lo salva", async () => {
@@ -124,12 +124,12 @@ test("segreto del browser: lo dà /pair o /bridge/secret, ognuno diverso, e l'hu
 });
 
 test("revoca: Camilla toglie solo gli accessi approvati dal suo browser, quelli di Max restano", async () => {
-  const { hub, token, maxSecret, camillaSecret } = await setup();
-  const maxGpt = await connect(hub, token, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
-  const camillaClaude = await connect(hub, token, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
+  const { hub, maxToken, camillaToken, maxSecret, camillaSecret } = await setup();
+  const maxGpt = await connect(hub, maxToken, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
+  const camillaClaude = await connect(hub, camillaToken, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
   const idle = await register(hub, "Registrato e mai usato");
 
-  const revoked = await bridge(hub, "/oauth/revoke", { token, secret: camillaSecret });
+  const revoked = await bridge(hub, "/oauth/revoke", { token: camillaToken, secret: camillaSecret });
   assert.equal(revoked.status, 200, JSON.stringify(revoked.json));
   assert.equal(revoked.json.scope, "browser");
   assert.equal(revoked.json.revoked, 1);
@@ -150,20 +150,21 @@ test("revoca: Camilla toglie solo gli accessi approvati dal suo browser, quelli 
   // Il legame resta dopo un riavvio dell'hub (stato salvato).
   const restarted = makeHub();
   restarted.importState(hub.exportState());
-  const again = await bridge(restarted, "/oauth/revoke", { token, secret: maxSecret });
+  const again = await bridge(restarted, "/oauth/revoke", { token: maxToken, secret: maxSecret });
   assert.equal(again.json.revoked, 1);
   assert.equal(await listTools(restarted, "/mcp", maxGpt.access), 401);
 });
 
 test("revoca: con il nome di Camilla, Max non toglie niente a lei e non scopre quanti accessi ha", async () => {
-  const { hub, token, maxSecret, camillaSecret } = await setup();
-  const maxGpt = await connect(hub, token, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
-  const camillaClaude = await connect(hub, token, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
-  const camillaOther = await connect(hub, token, { name: "ChatGPT di Camilla", poller: CAMILLA, secret: camillaSecret });
+  const { hub, maxToken, camillaToken, maxSecret, camillaSecret } = await setup();
+  const maxGpt = await connect(hub, maxToken, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
+  const camillaClaude = await connect(hub, camillaToken, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
+  const camillaOther = await connect(hub, camillaToken, { name: "ChatGPT di Camilla", poller: CAMILLA, secret: camillaSecret });
 
-  // Il browser di Max dichiara il nome di Camilla: senza il segreto di lei non succede niente.
-  await bridge(hub, "/bridge/poll", { token, browser: { id: MAX.id, name: "Camilla Rossi" } });
-  const spoof = await bridge(hub, "/oauth/revoke", { token, browser: { id: MAX.id, name: "Camilla Rossi" }, secret: maxSecret });
+  // Il browser di Max prova a dichiarare il nome di Camilla: l'hub rifiuta con 403.
+  const spoofPoll = await bridge(hub, "/bridge/poll", { token: maxToken, browser: { id: MAX.id, name: "Camilla Rossi" } });
+  assert.equal(spoofPoll.status, 403);
+  const spoof = await bridge(hub, "/oauth/revoke", { token: maxToken, browser: { id: MAX.id, name: "Camilla Rossi" }, secret: maxSecret });
   assert.equal(spoof.status, 200);
   assert.equal(spoof.json.revoked, 1, "toglie solo il suo");
   assert.equal(JSON.stringify(spoof.json).includes("2"), false, "non dice quanti accessi ha Camilla");
@@ -172,34 +173,34 @@ test("revoca: con il nome di Camilla, Max non toglie niente a lei e non scopre q
   assert.equal(await listTools(hub, "/mcp", camillaOther.access), 200);
 
   // Un segreto nuovo, mai usato per approvare, non toglie niente.
-  const fresh = (await bridge(hub, "/bridge/secret", { token })).json.secret;
-  const nothing = await bridge(hub, "/oauth/revoke", { token, secret: fresh, browser: CAMILLA });
+  const fresh = (await bridge(hub, "/bridge/secret", { token: maxToken })).json.secret;
+  const nothing = await bridge(hub, "/oauth/revoke", { token: maxToken, secret: fresh, browser: CAMILLA });
   assert.equal(nothing.json.revoked, 0);
   assert.equal(await listTools(hub, "/mcp", camillaClaude.access), 200);
   // Il nome o l'id del browser, senza segreto, non bastano.
-  const byName = await bridge(hub, "/oauth/revoke", { token, browser: CAMILLA });
+  const byName = await bridge(hub, "/oauth/revoke", { token: maxToken, browser: CAMILLA });
   assert.equal(byName.status, 400);
   assert.equal(await listTools(hub, "/mcp", camillaClaude.access), 200);
 });
 
 test("revoca: chi cambia nome nel profilo toglie ancora gli accessi che ha approvato", async () => {
-  const { hub, token, maxSecret } = await setup();
-  const maxGpt = await connect(hub, token, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
-  await bridge(hub, "/bridge/poll", { token, browser: { id: MAX.id, name: "Max C" } });
-  const renamed = await bridge(hub, "/oauth/revoke", { token, secret: maxSecret, browser: { id: MAX.id, name: "Max C" } });
+  const { hub, maxToken, maxSecret } = await setup();
+  const maxGpt = await connect(hub, maxToken, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
+  await bridge(hub, "/bridge/poll", { token: maxToken, browser: { id: MAX.id, name: "Max C" } });
+  const renamed = await bridge(hub, "/oauth/revoke", { token: maxToken, secret: maxSecret, browser: { id: MAX.id, name: "Max C" } });
   assert.equal(renamed.status, 200);
   assert.equal(renamed.json.revoked, 1);
   assert.equal(await listTools(hub, "/mcp", maxGpt.access), 401);
 });
 
-test("revoca: gli accessi di prima, senza segreto, restano e si contano; «tutti» li toglie", async () => {
-  const { hub, token, maxSecret, camillaSecret } = await setup();
-  const legacy = await connect(hub, token, { name: "ChatGPT di prima", poller: MAX, secret: null });
-  const legacyRemote = await connect(hub, token, { name: "Remoto di prima", poller: CAMILLA, secret: null, resource: `${origin}/u/camilla-rossi/mcp` });
-  const camillaClaude = await connect(hub, token, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
-  const maxGpt = await connect(hub, token, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
+test("revoca: gli accessi di prima, senza segreto, restano e si contano; «tutti» li toglie (solo token legacy)", async () => {
+  const { hub, maxToken, camillaToken, maxSecret, camillaSecret } = await setup();
+  const legacy = await connect(hub, maxToken, { name: "ChatGPT di prima", poller: MAX, secret: null });
+  const legacyRemote = await connect(hub, camillaToken, { name: "Remoto di prima", poller: CAMILLA, secret: null, resource: `${origin}/u/camilla-rossi/mcp` });
+  const camillaClaude = await connect(hub, camillaToken, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
+  const maxGpt = await connect(hub, maxToken, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
 
-  const mine = await bridge(hub, "/oauth/revoke", { token, secret: camillaSecret });
+  const mine = await bridge(hub, "/oauth/revoke", { token: camillaToken, secret: camillaSecret });
   assert.equal(mine.status, 200);
   assert.equal(mine.json.revoked, 1);
   // Gli accessi di prima del connettore principale non dicono chi li ha approvati: restano, e la risposta
@@ -210,7 +211,9 @@ test("revoca: gli accessi di prima, senza segreto, restano e si contano; «tutti
   assert.equal(await listTools(hub, "/u/camilla-rossi/mcp", legacyRemote.access), 200, "nemmeno l'indirizzo col nome basta");
   assert.equal(await listTools(hub, "/mcp", camillaClaude.access), 401);
 
-  const everyone = await bridge(hub, "/oauth/revoke", { token, scope: "all" });
+  // Un token di singolo browser non può revocare gli accessi di tutti.
+  assert.equal((await bridge(hub, "/oauth/revoke", { token: camillaToken, scope: "all" })).status, 403);
+  const everyone = await bridge(hub, "/oauth/revoke", { token: hub.bridgeToken, scope: "all" });
   assert.equal(everyone.status, 200);
   assert.equal(everyone.json.scope, "all");
   for (const [path, item] of [["/mcp", legacy], ["/mcp", maxGpt], ["/u/camilla-rossi/mcp", legacyRemote]]) {
@@ -220,14 +223,14 @@ test("revoca: gli accessi di prima, senza segreto, restano e si contano; «tutti
 });
 
 test("revoca: un'app di prima (senza segreto) non toglie niente a nessuno; un segreto malformato è rifiutato", async () => {
-  const { hub, token, maxSecret } = await setup();
-  const maxGpt = await connect(hub, token, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
-  const old = await bridge(hub, "/oauth/revoke", { token });
+  const { hub, maxToken, maxSecret } = await setup();
+  const maxGpt = await connect(hub, maxToken, { name: "ChatGPT di Max", poller: MAX, secret: maxSecret });
+  const old = await bridge(hub, "/oauth/revoke", { token: maxToken });
   assert.equal(old.status, 400);
   assert.match(old.json.error, /Ricarica/);
-  const round0 = await bridge(hub, "/oauth/revoke", { token, browser: MAX });
+  const round0 = await bridge(hub, "/oauth/revoke", { token: maxToken, browser: MAX });
   assert.equal(round0.status, 400);
-  const weak = await bridge(hub, "/oauth/revoke", { token, secret: "corto" });
+  const weak = await bridge(hub, "/oauth/revoke", { token: maxToken, secret: "corto" });
   assert.equal(weak.status, 400);
   assert.equal(await listTools(hub, "/mcp", maxGpt.access), 200);
   const wrongKey = await bridge(hub, "/oauth/revoke", { token: "sbagliato", scope: "all" });
@@ -237,20 +240,20 @@ test("revoca: un'app di prima (senza segreto) non toglie niente a nessuno; un se
   // Approvare con un segreto malformato non lega la concessione a un valore scelto a caso.
   const clientId = await register(hub, "Malformato");
   assert.equal((await startAuthorize(hub, clientId, `${origin}/mcp`)).status, 200);
-  const job = await bridge(hub, "/bridge/poll", { token, browser: MAX });
-  const decided = await bridge(hub, "/oauth/decide", { token, requestId: job.json.requestId, approve: true, scopes: ["studyos:read"], secret: "aaaa" });
+  const job = await bridge(hub, "/bridge/poll", { token: maxToken, browser: MAX });
+  const decided = await bridge(hub, "/oauth/decide", { token: maxToken, requestId: job.json.requestId, approve: true, scopes: ["studyos:read"], secret: "aaaa" });
   assert.equal(decided.status, 400);
 });
 
 test("revoca del connettore remoto: solo il remoto approvato da questo browser", async () => {
-  const { hub, token, maxSecret, camillaSecret } = await setup();
+  const { hub, maxToken, camillaToken, maxSecret, camillaSecret } = await setup();
   const camillaUrl = `${origin}/u/camilla-rossi/mcp`;
   const maxUrl = `${origin}/u/massimiliano-ciconte/mcp`;
-  const camillaRemote = await connect(hub, token, { name: "ChatGPT remoto", poller: CAMILLA, secret: camillaSecret, resource: camillaUrl });
-  const camillaMain = await connect(hub, token, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
-  const maxRemote = await connect(hub, token, { name: "ChatGPT remoto di Max", poller: MAX, secret: maxSecret, resource: maxUrl });
+  const camillaRemote = await connect(hub, camillaToken, { name: "ChatGPT remoto", poller: CAMILLA, secret: camillaSecret, resource: camillaUrl });
+  const camillaMain = await connect(hub, camillaToken, { name: "Claude di Camilla", poller: CAMILLA, secret: camillaSecret });
+  const maxRemote = await connect(hub, maxToken, { name: "ChatGPT remoto di Max", poller: MAX, secret: maxSecret, resource: maxUrl });
 
-  const remote = await bridge(hub, "/oauth/revoke", { token, secret: camillaSecret, scope: "cloud" });
+  const remote = await bridge(hub, "/oauth/revoke", { token: camillaToken, secret: camillaSecret, scope: "cloud" });
   assert.equal(remote.status, 200);
   assert.equal(remote.json.scope, "cloud");
   assert.equal(remote.json.revoked, 1);
@@ -258,7 +261,7 @@ test("revoca del connettore remoto: solo il remoto approvato da questo browser",
   assert.equal(await listTools(hub, "/mcp", camillaMain.access), 200, "il connettore principale di Camilla resta");
   assert.equal(await listTools(hub, "/u/massimiliano-ciconte/mcp", maxRemote.access), 200, "il remoto di Max resta");
 
-  const rest = await bridge(hub, "/oauth/revoke", { token, secret: camillaSecret });
+  const rest = await bridge(hub, "/oauth/revoke", { token: camillaToken, secret: camillaSecret });
   assert.equal(rest.json.revoked, 1);
   assert.equal(await listTools(hub, "/mcp", camillaMain.access), 401);
   assert.equal(await listTools(hub, "/u/massimiliano-ciconte/mcp", maxRemote.access), 200);

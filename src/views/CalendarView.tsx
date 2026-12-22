@@ -119,7 +119,7 @@ import { todayYmd } from "../lib/datePicker";
 import { DayList } from "../components/calendar/DayList";
 import { MonthGrid } from "../components/calendar/MonthGrid";
 import { TimeGrid } from "../components/calendar/TimeGrid";
-import { NARROW_QUERY, PHONE_QUERY, defaultStartFor, useMediaQuery } from "../components/calendar/shared";
+import { NARROW_QUERY, PHONE_QUERY, defaultStartFor, eventOrigin, useMediaQuery, type CalendarSourceKind } from "../components/calendar/shared";
 import type {
   CalendarOccurrence,
   CalendarPreviewState,
@@ -306,7 +306,28 @@ export function CalendarView() {
     setActiveView,
     preferences,
     updatePreferences
-  } = useStudyStore();
+  } = useStudyStore(
+    useShallow((state) => ({
+      events: state.events,
+      subjects: state.subjects,
+      exams: state.exams,
+      tasks: state.tasks,
+      loading: state.loading,
+      locked: state.locked,
+      updateEvent: state.updateEvent,
+      addEvent: state.addEvent,
+      deleteEvent: state.deleteEvent,
+      editOccurrence: state.editOccurrence,
+      deleteOccurrence: state.deleteOccurrence,
+      addTask: state.addTask,
+      updateTask: state.updateTask,
+      toggleTask: state.toggleTask,
+      deleteTask: state.deleteTask,
+      setActiveView: state.setActiveView,
+      preferences: state.preferences,
+      updatePreferences: state.updatePreferences
+    }))
+  );
   const examPlans = useStudyStore((state) => state.examPlans);
   const { groupSessions, examGroups } = useGroupExamStore(useShallow((state) => ({ groupSessions: state.sessions, examGroups: state.groups })));
   const [groupExamMode, setGroupExamMode] = useUiState<GroupExamCalendarMode>("calendar.groupExams", "all", {
@@ -534,11 +555,51 @@ export function CalendarView() {
     return [...own, ...shared, ...groupExams].sort((a, b) => a.start.localeCompare(b.start));
   }, [events, sharedEvents, range, groupSessions, examPlans, examGroups, subjects, exams, groupExamMode]);
 
-  // Ciò che le quattro viste mostrano, filtrato per materia (senza filtro: gli stessi elenchi).
-  const visible = useMemo(
-    () => filterCalendarItems({ occurrences, tasks: calendarTasks, exams }, subjectFilters),
-    [occurrences, calendarTasks, exams, subjectFilters]
-  );
+  // Filtro rapido per origine (visibile quando sono presenti eventi Google Calendar o Google Tasks).
+  const [sourceFilter, setSourceFilter] = useUiState<CalendarSourceKind>("calendar.source", "all", {
+    scope: "device",
+    validate: oneOf("all", "native", "gcal", "gtask", "exam")
+  });
+  const hasGoogleSources = useMemo(() => {
+    let gcal = false;
+    let gtask = false;
+    for (const item of events) {
+      const origin = eventOrigin(item);
+      if (origin === "gcal") gcal = true;
+      else if (origin === "gtask") gtask = true;
+      if (gcal && gtask) break;
+    }
+    return { gcal, gtask, any: gcal || gtask };
+  }, [events]);
+  const activeSource: CalendarSourceKind = hasGoogleSources.any ? sourceFilter : "all";
+
+  // Ciò che le quattro viste mostrano, filtrato per materia e origine (senza filtro: gli stessi elenchi).
+  const visible = useMemo(() => {
+    const bySubject = filterCalendarItems({ occurrences, tasks: calendarTasks, exams }, subjectFilters);
+    if (activeSource === "all") return bySubject;
+    if (activeSource === "exam") {
+      return {
+        occurrences: bySubject.occurrences.filter((item) => item.category === "exam" || Boolean(item.groupExam)),
+        tasks: [],
+        exams: bySubject.exams
+      };
+    }
+    if (activeSource === "gcal") {
+      return { occurrences: bySubject.occurrences.filter((item) => eventOrigin(item) === "gcal"), tasks: [], exams: [] };
+    }
+    if (activeSource === "gtask") {
+      return { occurrences: bySubject.occurrences.filter((item) => eventOrigin(item) === "gtask"), tasks: bySubject.tasks, exams: [] };
+    }
+    // "native": StudyOS nativi, condivisi e appelli dei gruppi (esclusi Google Calendar / Google Tasks).
+    return {
+      occurrences: bySubject.occurrences.filter((item) => {
+        const origin = eventOrigin(item);
+        return origin !== "gcal" && origin !== "gtask";
+      }),
+      tasks: bySubject.tasks,
+      exams: bySubject.exams
+    };
+  }, [occurrences, calendarTasks, exams, subjectFilters, activeSource]);
   const holidays = useMemo(() => (showHolidays ? holidaysInRange(todayYmd(range.from), todayYmd(range.to)) : []), [showHolidays, range]);
   const rangeEmpty = !hasItemsInRange(visible, range.from, range.to);
   // Le righe dei giorni cambiati da soli non sono eventi in più.
@@ -767,46 +828,45 @@ export function CalendarView() {
     onPreviewHide: () => setPreview(null)
   };
 
+  const calendarMoreActions: PageAction[] = [
+    ...(narrow && mode === "day" && !summary
+      ? [{ label: dayFocus ? CALENDAR_TEXT.dayFocusOff : CALENDAR_TEXT.dayFocus, icon: "Clock", onClick: () => setDayFocus((value) => !value) } satisfies PageAction]
+      : []),
+    transferMenuItem(() => transfer.current?.open()),
+    { label: GCAL_TEXT.menuItem, icon: "RefreshCw", onClick: () => setGcalOpen(true) } satisfies PageAction,
+    ...(cloudConfigured ? [{ label: CALENDAR_TEXT.share, icon: "Share2", onClick: openShare } satisfies PageAction] : []),
+    ...(showBarb ? [{ label: OFFICIAL_EXAMS_ADD_LABEL, icon: "Landmark", onClick: () => setBarbImportOpen(true) } satisfies PageAction] : []),
+    { label: CALENDAR_TEXT.subjectSummary, icon: "BookOpen", onClick: () => openSummary("semester") },
+    { label: CALENDAR_TEXT.examSummary, icon: "GraduationCap", onClick: () => openSummary("exam") },
+    ...(examGroups.length
+      ? [
+          {
+            label: `${GROUP_EXAM_TEXT.calendarMenu}: ${GROUP_EXAM_TEXT.calendarModes[groupExamMode]}`,
+            icon: "Users",
+            onClick: () => setGroupExamMode(NEXT_GROUP_EXAM_MODE[groupExamMode])
+          } satisfies PageAction
+        ]
+      : []),
+    { label: TYPE_COLORS_TEXT.menu, icon: "Palette", onClick: () => setTypeColorsOpen(true) }
+  ];
+
   return (
     <div>
       <SectionTitle
         title="Calendario"
         subtitle={CALENDAR_TEXT.subtitle}
+        aside={phone ? <PageActions more={calendarMoreActions} /> : undefined}
         action={
-          // Una sola azione primaria; il resto, che si usa di rado, nel menu "Altre azioni".
-          <PageActions
-            primary={
-              phone ? undefined : (
-                // Oggi se si vede, altrimenti il primo giorno mostrato; l'ora è la prossima mezz'ora (o le 9).
+          phone ? undefined : (
+            <PageActions
+              primary={
                 <Button icon="Plus" variant="primary" onClick={() => openCreator(defaultStartFor(dayForNewEvent(range.from, range.to)))}>
                   {CALENDAR_TEXT.newEvent}
                 </Button>
-              )
-            }
-            more={[
-              ...(narrow && mode === "day" && !summary
-                ? [{ label: dayFocus ? CALENDAR_TEXT.dayFocusOff : CALENDAR_TEXT.dayFocus, icon: "Clock", onClick: () => setDayFocus((value) => !value) } satisfies PageAction]
-                : []),
-              transferMenuItem(() => transfer.current?.open()),
-              { label: GCAL_TEXT.menuItem, icon: "RefreshCw", onClick: () => setGcalOpen(true) } satisfies PageAction,
-              ...(cloudConfigured ? [{ label: CALENDAR_TEXT.share, icon: "Share2", onClick: openShare } satisfies PageAction] : []),
-              // Una voce sola per gli appelli ufficiali: apre subito la scelta delle date da aggiungere
-              // (due tocchi); l'elenco completo resta in Esami → «Date ufficiali».
-              ...(showBarb ? [{ label: OFFICIAL_EXAMS_ADD_LABEL, icon: "Landmark", onClick: () => setBarbImportOpen(true) } satisfies PageAction] : []),
-              { label: CALENDAR_TEXT.subjectSummary, icon: "BookOpen", onClick: () => openSummary("semester") },
-              { label: CALENDAR_TEXT.examSummary, icon: "GraduationCap", onClick: () => openSummary("exam") },
-              ...(examGroups.length
-                ? [
-                    {
-                      label: `${GROUP_EXAM_TEXT.calendarMenu}: ${GROUP_EXAM_TEXT.calendarModes[groupExamMode]}`,
-                      icon: "Users",
-                      onClick: () => setGroupExamMode(NEXT_GROUP_EXAM_MODE[groupExamMode])
-                    } satisfies PageAction
-                  ]
-                : []),
-              { label: TYPE_COLORS_TEXT.menu, icon: "Palette", onClick: () => setTypeColorsOpen(true) }
-            ]}
-          />
+              }
+              more={calendarMoreActions}
+            />
+          )
         }
       />
       <CalendarTransfer ref={transfer} />
@@ -846,28 +906,28 @@ export function CalendarView() {
         <>
           {/* Il periodo mostrato, grande; le frecce stanno a destra, sempre nello stesso punto (un mese
               dal nome lungo non le sposta mentre si scorre). Il titolo si annuncia a ogni cambio. */}
-          <div className="mb-3 flex min-w-0 items-center gap-3">
-            <h3 aria-live="polite" title={periodLabel} className="min-w-0 flex-1 truncate text-xl font-black leading-tight tracking-tight sm:text-2xl">
+          <div className="mb-2.5 flex min-w-0 items-center gap-2 sm:mb-3 sm:gap-3">
+            <h3 aria-live="polite" title={periodLabel} className="min-w-0 flex-1 truncate text-lg font-black leading-tight tracking-tight sm:text-2xl">
               {periodLabel}
             </h3>
             <div role="group" aria-label={CALENDAR_TEXT.periodNav} className="flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] p-0.5">
-              <IconButton icon="ChevronLeft" label="Periodo precedente" className="bg-transparent hover:bg-[var(--surface)]" onClick={() => navigate(-1)} />
+              <IconButton icon="ChevronLeft" label="Periodo precedente" className="!h-10 !w-10 bg-transparent hover:bg-[var(--surface)] sm:!h-11 sm:!w-11" onClick={() => navigate(-1)} />
               <button
                 type="button"
                 onClick={() => setCursor(new Date())}
                 title={showsToday ? undefined : CALENDAR_TEXT.backToToday}
-                className={`motion-safe min-h-11 rounded-full px-3.5 text-xs font-black ${
+                className={`motion-safe min-h-10 rounded-full px-3 text-xs font-black sm:min-h-11 sm:px-3.5 ${
                   showsToday ? "text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--text)]" : "bg-[var(--accent)] text-[#10131d] hover:scale-[1.02]"
                 }`}
               >
                 Oggi
               </button>
-              <IconButton icon="ChevronRight" label="Periodo successivo" className="bg-transparent hover:bg-[var(--surface)]" onClick={() => navigate(1)} />
+              <IconButton icon="ChevronRight" label="Periodo successivo" className="!h-10 !w-10 bg-transparent hover:bg-[var(--surface)] sm:!h-11 sm:!w-11" onClick={() => navigate(1)} />
             </div>
           </div>
-          <div className="mb-4 flex flex-wrap items-center gap-2">
-            <div className="flex min-w-0 max-w-full items-center gap-2">
-              <Segmented label={CALENDAR_TEXT.viewsLabel} value={mode as CalendarViewId} onChange={setMode} options={modes} className="min-w-0 max-sm:[&>button]:px-2.5" />
+          <div className="mb-2.5 flex flex-wrap items-center gap-2 sm:mb-4">
+            <div className="flex min-w-0 max-w-full items-center gap-1.5 sm:gap-2">
+              <Segmented label={CALENDAR_TEXT.viewsLabel} value={mode as CalendarViewId} onChange={setMode} options={modes} className="min-w-0 max-sm:[&>button]:min-h-10 max-sm:[&>button]:px-2.5 max-sm:[&>button]:text-xs" />
               <HelpTip {...CALENDAR_HELP.views} />
             </div>
             {mode === "day" && !narrow ? (
@@ -885,7 +945,7 @@ export function CalendarView() {
               </button>
             ) : null}
             <CalendarFilterRow
-              className="sm:ml-auto"
+              className="w-full sm:ml-auto sm:w-auto"
               subjects={subjects}
               active={subjectFilters}
               onChange={setSubjectFilters}
@@ -897,6 +957,34 @@ export function CalendarView() {
               onOpenUndated={() => setUndatedOpen(true)}
             />
           </div>
+          {hasGoogleSources.any ? (
+            <div role="group" aria-label="Origine voci del calendario" className="no-scrollbar mb-2.5 flex flex-nowrap items-center gap-1 overflow-x-auto sm:mb-3 sm:gap-1.5">
+              {([
+                { id: "all", label: "Tutte" },
+                { id: "native", label: "StudyOS" },
+                ...(hasGoogleSources.gcal ? [{ id: "gcal", label: "GCal" }] : []),
+                ...(hasGoogleSources.gtask ? [{ id: "gtask", label: "Tasks" }] : []),
+                { id: "exam", label: "Esami" }
+              ] as { id: CalendarSourceKind; label: string }[]).map((chip) => {
+                const pressed = activeSource === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    aria-pressed={pressed}
+                    onClick={() => setSourceFilter(chip.id)}
+                    className={`motion-safe inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 text-[11px] font-extrabold sm:min-h-9 sm:px-3 sm:text-xs ${
+                      pressed
+                        ? "border-transparent bg-[var(--surface-strong)] text-[var(--text)] ring-1 ring-[var(--accent)]"
+                        : "border-[var(--border)] bg-transparent text-[var(--muted)] hover:bg-[var(--surface-soft)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
         </>
       )}
 
@@ -997,6 +1085,8 @@ export function CalendarView() {
             exams={visible.exams}
             holidays={holidays}
             handlers={handlers}
+            selectedDay={cursor}
+            onSelectDay={(day) => setCursor(day)}
             onPickDay={(day) => {
               setCursor(day);
               setMode("day");

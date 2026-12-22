@@ -79,7 +79,10 @@ const LEGACY_VERSIONS: readonly string[] = AGENT_PROTOCOL_VERSIONS.filter((versi
 
 const SERVER_META = { "io.modelcontextprotocol/serverInfo": { name: AGENT_SERVER_NAME, version: AGENT_SERVER_VERSION } };
 
-const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+const isValidRpcId = (id: unknown): id is string | number | null =>
+  id === null || typeof id === "string" || (typeof id === "number" && Number.isFinite(id));
+
+const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: "2.0", id: isValidRpcId(id) ? id : null, error: { code, message } });
 
 /** Risultato completo (2026-07-28: resultType obbligatorio, serverInfo in _meta). I client precedenti ignorano i campi in più. */
 const complete = (id: unknown, result: Record<string, unknown>) => ({
@@ -114,15 +117,30 @@ const shrinkItems = (result: AgentCallResult): string | null => {
  * Il segnaposto non ha `svg`: se un agente lo rimanda in una modifica, la validazione lo respinge
  * («SVG mancante») invece di perdere il disegno.
  */
-const withoutSvg = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(withoutSvg);
-  if (!value || typeof value !== "object") return value;
+const withoutSvg = (value: unknown): { value: unknown; stripped: boolean } => {
+  if (Array.isArray(value)) {
+    let stripped = false;
+    const next = value.map((item) => {
+      const cleaned = withoutSvg(item);
+      if (cleaned.stripped) stripped = true;
+      return cleaned.value;
+    });
+    return { value: next, stripped };
+  }
+  if (!value || typeof value !== "object") return { value, stripped: false };
   const record = value as Record<string, unknown>;
   if (record.type === "svg" && typeof record.svg === "string") {
     const { svg, ...rest } = record;
-    return { ...rest, omitted: "svg", svgChars: svg.length };
+    return { value: { ...rest, omitted: "svg", svgChars: svg.length }, stripped: true };
   }
-  return Object.fromEntries(Object.entries(record).map(([key, inner]) => [key, withoutSvg(inner)]));
+  let stripped = false;
+  const next: Record<string, unknown> = {};
+  for (const [key, inner] of Object.entries(record)) {
+    const cleaned = withoutSvg(inner);
+    if (cleaned.stripped) stripped = true;
+    next[key] = cleaned.value;
+  }
+  return { value: next, stripped };
 };
 
 const SVG_OMITTED =
@@ -138,11 +156,14 @@ const fit = (result: AgentCallResult) => {
   const shrunk = shrinkItems(result);
   if (shrunk) return shrunk;
   if (result.ok) {
-    const light = { ...result, data: { ...(withoutSvg(result.data) as Record<string, unknown>), omitted: SVG_OMITTED } };
-    const lightText = JSON.stringify(light);
-    if (lightText.length <= AGENT_RESPONSE_CHAR_LIMIT) return lightText;
-    const lightShrunk = shrinkItems(light);
-    if (lightShrunk) return lightShrunk;
+    const cleaned = withoutSvg(result.data);
+    if (cleaned.stripped) {
+      const light = { ...result, data: { ...(cleaned.value as Record<string, unknown>), omitted: SVG_OMITTED } };
+      const lightText = JSON.stringify(light);
+      if (lightText.length <= AGENT_RESPONSE_CHAR_LIMIT) return lightText;
+      const lightShrunk = shrinkItems(light);
+      if (lightShrunk) return lightShrunk;
+    }
   }
   const tooLarge: AgentCallResult = {
     ok: false,
@@ -191,6 +212,7 @@ export const handleMcpRpc = async (message: unknown, deps: McpDeps): Promise<Rec
   if (rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string") return rpcError(rpc.id ?? null, -32600, "Richiesta JSON-RPC non valida.");
   // Notifiche (initialized, cancelled, …): nessuna risposta.
   if (rpc.id === undefined) return null;
+  if (!isValidRpcId(rpc.id)) return rpcError(null, -32600, "Richiesta JSON-RPC non valida.");
   const cloud = deps.cloud;
   const instructions = cloud ? cloudInstructions(cloud.account) : AGENT_INSTRUCTIONS;
 
@@ -218,7 +240,7 @@ export const handleMcpRpc = async (message: unknown, deps: McpDeps): Promise<Rec
         capabilities: { tools: { listChanged: false } },
         instructions,
         ttlMs: 3_600_000,
-        cacheScope: "public"
+        cacheScope: cloud ? "private" : "public"
       });
     }
     if (rpc.method === "tools/list") {

@@ -17,7 +17,7 @@ create table if not exists public.studyos_keepalive (
 alter table public.studyos_keepalive enable row level security;
 revoke all on table public.studyos_keepalive from anon, authenticated;
 
-create or replace function public.studyos_keepalive(p_source text default 'cron')
+create or replace function public.studyos_keepalive(p_source text default 'manual')
 returns jsonb
 language sql
 volatile
@@ -29,14 +29,24 @@ as $$
   ),
   beat as (
     insert into public.studyos_keepalive as k (id, pinged_at, source)
-    values (1, now(), left(coalesce(nullif(trim(p_source), ''), 'cron'), 32))
+    values (
+      1,
+      now(),
+      case
+        when lower(trim(coalesce(p_source, ''))) in ('cloudflare', 'github', 'manual')
+          then lower(trim(p_source))
+        else 'manual'
+      end
+    )
     on conflict (id) do update set pinged_at = excluded.pinged_at, source = excluded.source
+    where k.pinged_at < now() - interval '30 seconds'
     returning k.pinged_at
   )
   select jsonb_build_object(
-    'pinged_at', (select pinged_at from beat),
+    'pinged_at', coalesce((select pinged_at from beat), (select pinged_at from previous)),
     'previous_at', (select pinged_at from previous),
-    'previous_source', (select source from previous)
+    'previous_source', (select source from previous),
+    'skipped', (select pinged_at from beat) is null
   );
 $$;
 

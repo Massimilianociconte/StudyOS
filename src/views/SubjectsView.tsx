@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Attachment, Subject } from "../types";
 import { selectPreferences, useStudyStore } from "../store/useStudyStore";
 import { daysUntil, shortDate } from "../lib/selectors";
@@ -141,7 +142,19 @@ export function SubjectsView() {
   const [semester, setSemester] = useUiState<SemesterFilter>("subjects.semester", "tutti", { validate: oneOf("tutti", ...SEMESTER_IDS) });
   const [showCompleted, setShowCompleted] = useUiState("subjects.showCompleted", false);
   const [showPending, setShowPending] = useUiState("subjects.showPending", true);
-  const { subjects, tasks, sessions, exams, topics, attachments, updateSubject, deleteSubject, setActiveView } = useStudyStore();
+  const { subjects, tasks, sessions, exams, topics, attachments, updateSubject, deleteSubject, setActiveView } = useStudyStore(
+    useShallow((state) => ({
+      subjects: state.subjects,
+      tasks: state.tasks,
+      sessions: state.sessions,
+      exams: state.exams,
+      topics: state.topics,
+      attachments: state.attachments,
+      updateSubject: state.updateSubject,
+      deleteSubject: state.deleteSubject,
+      setActiveView: state.setActiveView
+    }))
+  );
   const showBarb = useStudyStore((state) => selectPreferences(state).showBarb);
   // Ordine delle materie (preferenze dell'account): un criterio o l'ordine proprio, fatto in «Riordina».
   const sortPref = useStudyStore((state) => selectPreferences(state).subjectSort);
@@ -666,7 +679,20 @@ function SubjectDrawer({
   onArchive: (subject: Subject) => void;
   onRestore: (subject: Subject) => void;
 }) {
-  const { tasks, sessions, exams, attachments, topics, subjects, updateSubject, addAttachment, updateAttachment, deleteAttachment } = useStudyStore();
+  const { tasks, sessions, exams, attachments, topics, subjects, updateSubject, addAttachment, updateAttachment, deleteAttachment } = useStudyStore(
+    useShallow((state) => ({
+      tasks: state.tasks,
+      sessions: state.sessions,
+      exams: state.exams,
+      attachments: state.attachments,
+      topics: state.topics,
+      subjects: state.subjects,
+      updateSubject: state.updateSubject,
+      addAttachment: state.addAttachment,
+      updateAttachment: state.updateAttachment,
+      deleteAttachment: state.deleteAttachment
+    }))
+  );
   const [draft, setDraft] = useState<SubjectDraft>(() => newSubjectDraft(SUBJECT_SWATCHES[0]));
   // Dati come sono salvati: il confronto dice se chiudere perderebbe qualcosa.
   const [saved, setSaved] = useState(draft);

@@ -39,7 +39,7 @@ export interface RefreshRecord extends AccessRecord {
   family: string;
 }
 
-interface AuthRequest {
+export interface AuthRequest {
   clientId: string;
   clientName: string;
   redirectUri: string;
@@ -74,10 +74,12 @@ export const REQUEST_TTL_MS = 5 * 60 * 1000;
 export const CLOUD_REQUEST_TTL_MS = 15 * 60 * 1000;
 /**
  * Un refresh token appena ruotato vale ancora per poco: un client che ripete il rinnovo (risposta
- * persa, due richieste insieme) riceve una nuova coppia invece di `invalid_grant`, che chiederebbe
- * un nuovo consenso. Scaduta la finestra, il token vecchio non vale più.
+ * persa, due richieste insieme) riceve la stessa coppia sostitutiva invece di `invalid_grant` o di
+ * creare coppie illimitate. Scaduta la finestra, il riuso revoca l'intera famiglia.
  */
 export const REFRESH_GRACE_MS = 60_000;
+const MAX_ROTATED_REPLAYS = 2;
+const MAX_ROTATED_TOKENS = 500;
 /**
  * /register e /authorize sono aperti a chiunque: limiti perché non si riempiano per sempre.
  * - Client registrati: al limite si tolgono quelli senza token, consensi o codici, dal più vecchio,
@@ -171,8 +173,20 @@ export interface PersistedOauth {
   clients: OAuthClient[];
   access: Array<{ hash: string; record: AccessRecord }>;
   refresh: Array<{ hash: string; record: RefreshRecord }>;
-  /** Refresh appena ruotati, validi fino a `until` (REFRESH_GRACE_MS). Assente negli stati di prima. */
-  rotated?: Array<{ hash: string; record: RefreshRecord; until: number }>;
+  /** Refresh appena ruotati: grazia fino a `until`, cronologia fino a scadenza per rilevare riuso. */
+  rotated?: Array<{ hash: string; record: RefreshRecord; until: number; replays?: number }>;
+  /** Consensi in attesa non scaduti (limitati a MAX_PENDING_REQUESTS). */
+  requests?: Array<{ id: string; request: AuthRequest }>;
+  /** Codici di autorizzazione non scaduti e non usati (limitati a MAX_PENDING_REQUESTS). */
+  codes?: Array<{ code: string; requestId?: string; request?: AuthRequest; scopes: AgentDataScope[]; expiresAt: number; used: boolean }>;
+}
+
+interface RotatedEntry {
+  record: RefreshRecord;
+  until: number;
+  replays: number;
+  /** Solo in memoria durante REFRESH_GRACE_MS: mai scritto in dump(). */
+  replacement?: Record<string, unknown>;
 }
 
 /**
@@ -190,7 +204,7 @@ export class OauthServer {
   private codes = new Map<string, { request: AuthRequest; scopes: AgentDataScope[]; expiresAt: number; used: boolean }>();
   private access = new Map<string, AccessRecord>();
   private refresh = new Map<string, RefreshRecord>();
-  private rotated = new Map<string, { record: RefreshRecord; until: number }>();
+  private rotated = new Map<string, RotatedEntry>();
 
   constructor(canonical: string, now: () => number = () => Date.now()) {
     this.canonical = canonical;
@@ -221,10 +235,29 @@ export class OauthServer {
   }
 
   load(state: PersistedOauth) {
+    const now = this.now();
     this.clients = new Map(state.clients.map((client) => [client.clientId, client]));
     this.access = new Map(state.access.map((item) => [item.hash, item.record]));
     this.refresh = new Map(state.refresh.map((item) => [item.hash, item.record]));
-    this.rotated = new Map((Array.isArray(state.rotated) ? state.rotated : []).map((item) => [item.hash, { record: item.record, until: item.until }]));
+    this.rotated = new Map(
+      (Array.isArray(state.rotated) ? state.rotated : [])
+        .filter((item) => item && item.record && item.record.expiresAt > now)
+        .slice(-MAX_ROTATED_TOKENS)
+        .map((item) => [item.hash, { record: item.record, until: item.until, replays: typeof item.replays === "number" ? item.replays : 0 }])
+    );
+    this.requests = new Map(
+      (Array.isArray(state.requests) ? state.requests : [])
+        .filter((item) => item && typeof item.id === "string" && item.request && item.request.expiresAt > now)
+        .slice(-MAX_PENDING_REQUESTS)
+        .map((item) => [item.id, item.request])
+    );
+    this.codes = new Map();
+    for (const item of (Array.isArray(state.codes) ? state.codes : []).slice(-MAX_PENDING_REQUESTS)) {
+      if (!item || typeof item.code !== "string" || item.used || item.expiresAt <= now) continue;
+      const request = (item.requestId ? this.requests.get(item.requestId) : undefined) ?? item.request;
+      if (!request || request.expiresAt <= now) continue;
+      this.codes.set(item.code, { request, scopes: item.scopes, expiresAt: item.expiresAt, used: false });
+    }
     // Stati salvati prima di `usedAt`: un client con token è stato usato.
     for (const record of [...this.access.values(), ...this.refresh.values()]) {
       const client = this.clients.get(record.clientId);
@@ -234,12 +267,49 @@ export class OauthServer {
 
   dump(): PersistedOauth {
     this.prune();
+    const requestIds = new Map<AuthRequest, string>();
+    const entries = [...this.requests.entries()];
+    const waiting = entries.filter(([, request]) => !request.decision);
+    const decided = entries.filter(([, request]) => Boolean(request.decision));
+    const keptRequests = [...waiting, ...decided].slice(0, MAX_PENDING_REQUESTS);
+    for (const [id, request] of keptRequests) requestIds.set(request, id);
     return {
       clients: [...this.clients.values()],
       access: [...this.access.entries()].map(([hash, record]) => ({ hash, record })),
       refresh: [...this.refresh.entries()].map(([hash, record]) => ({ hash, record })),
-      rotated: [...this.rotated.entries()].map(([hash, item]) => ({ hash, record: item.record, until: item.until }))
+      rotated: [...this.rotated.entries()].map(([hash, item]) => ({
+        hash,
+        record: item.record,
+        until: item.until,
+        ...(item.replays ? { replays: item.replays } : {})
+      })),
+      requests: keptRequests.map(([id, request]) => ({ id, request })),
+      codes: [...this.codes.entries()]
+        .slice(-MAX_PENDING_REQUESTS)
+        .map(([code, stored]) => {
+          const requestId = requestIds.get(stored.request);
+          return requestId
+            ? { code, requestId, scopes: stored.scopes, expiresAt: stored.expiresAt, used: stored.used }
+            : { code, request: stored.request, scopes: stored.scopes, expiresAt: stored.expiresAt, used: stored.used };
+        })
     };
+  }
+
+  /** Consensi non ancora decisi e non scaduti (per ripristinare la coda dopo un riavvio). */
+  listPendingRequests(now = this.now()) {
+    this.prune(now);
+    const out: Array<{ requestId: string; clientName: string; scopes: AgentScope[]; redirectHost: string; resource: string }> = [];
+    for (const [requestId, request] of this.requests) {
+      if (request.decision || request.expiresAt <= now) continue;
+      out.push({
+        requestId,
+        clientName: request.clientName,
+        scopes: request.scopes,
+        redirectHost: new URL(request.redirectUri).host,
+        resource: request.resource
+      });
+    }
+    return out;
   }
 
   /** Durata di un consenso in attesa: più lunga per un connettore remoto (si conferma anche dal sito). */
@@ -381,7 +451,7 @@ export class OauthServer {
     return { state: "ready", redirectTo: request.redirectTo };
   }
 
-  async exchange(form: URLSearchParams, now = this.now()): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; error: string; status: number }> {
+  async exchange(form: URLSearchParams, now = this.now()): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; error: string; status: number; revokedFamily?: boolean }> {
     this.prune(now);
     const grant = form.get("grant_type");
     const clientId = form.get("client_id") ?? "";
@@ -500,16 +570,41 @@ export class OauthServer {
     return { ok: true as const, body: await this.issue(client, stored.scopes, now, randomToken(8), stored.request.resource, stored.request.decision?.cloud, stored.request.decision?.approver) };
   }
 
+  private revokeFamily(family: string) {
+    for (const [key, item] of this.access) if (item.family === family) this.access.delete(key);
+    for (const [key, item] of this.refresh) if (item.family === family) this.refresh.delete(key);
+    for (const [key, item] of this.rotated) if (item.record.family === family) this.rotated.delete(key);
+  }
+
   private async exchangeRefresh(form: URLSearchParams, client: OAuthClient, now: number, target: string | undefined) {
     const raw = form.get("refresh_token") ?? "";
     const hash = await sha256Base64Url(raw);
-    // Ruotato da meno di REFRESH_GRACE_MS (rinnovo ripetuto): una coppia nuova della stessa concessione.
-    const recent = this.refresh.has(hash) ? undefined : this.rotated.get(hash);
-    const stored = this.refresh.get(hash) ?? (recent && recent.until > now ? recent.record : undefined);
-    if (!stored || stored.expiresAt <= now || stored.clientId !== client.clientId) return { ok: false as const, status: 400, error: "invalid_grant" };
-    if (target && target !== (stored.resource || this.canonical)) return { ok: false as const, status: 400, error: "invalid_target" };
-    if (this.refresh.delete(hash)) this.rotated.set(hash, { record: stored, until: now + REFRESH_GRACE_MS });
-    return { ok: true as const, body: await this.issue(client, stored.scopes, now, stored.family, stored.resource || this.canonical, stored.cloud, stored.approver) };
+    const active = this.refresh.get(hash);
+    if (active) {
+      if (active.expiresAt <= now || active.clientId !== client.clientId) return { ok: false as const, status: 400, error: "invalid_grant" };
+      if (target && target !== (active.resource || this.canonical)) return { ok: false as const, status: 400, error: "invalid_target" };
+      this.refresh.delete(hash);
+      const body = await this.issue(client, active.scopes, now, active.family, active.resource || this.canonical, active.cloud, active.approver);
+      this.rotated.set(hash, { record: active, until: now + REFRESH_GRACE_MS, replays: 0, replacement: body });
+      return { ok: true as const, body };
+    }
+    const recent = this.rotated.get(hash);
+    if (!recent || recent.record.expiresAt <= now || recent.record.clientId !== client.clientId) {
+      return { ok: false as const, status: 400, error: "invalid_grant" };
+    }
+    if (target && target !== (recent.record.resource || this.canonical)) return { ok: false as const, status: 400, error: "invalid_target" };
+    // Riuso fuori dalla finestra di grazia: sospetta compromissione, revoca l'intera famiglia.
+    if (recent.until <= now) {
+      this.revokeFamily(recent.record.family);
+      return { ok: false as const, status: 400, error: "invalid_grant", revokedFamily: true };
+    }
+    // Dentro la finestra di grazia: riusa la coppia sostitutiva invece di emetterne infinite.
+    if (recent.replacement) return { ok: true as const, body: { ...recent.replacement } };
+    if (recent.replays >= MAX_ROTATED_REPLAYS) return { ok: false as const, status: 400, error: "invalid_grant" };
+    recent.replays += 1;
+    const body = await this.issue(client, recent.record.scopes, now, recent.record.family, recent.record.resource || this.canonical, recent.record.cloud, recent.record.approver);
+    recent.replacement = body;
+    return { ok: true as const, body };
   }
 
   private async issue(client: OAuthClient, scopes: AgentDataScope[], now: number, family: string, resource: string, cloud?: CloudGrantRecord, approver?: string) {
@@ -552,7 +647,11 @@ export class OauthServer {
     for (const [code, stored] of this.codes) if (stored.expiresAt <= now || stored.used) this.codes.delete(code);
     for (const [hash, record] of this.access) if (record.expiresAt <= now) this.access.delete(hash);
     for (const [hash, record] of this.refresh) if (record.expiresAt <= now) this.refresh.delete(hash);
-    for (const [hash, item] of this.rotated) if (item.until <= now || item.record.expiresAt <= now) this.rotated.delete(hash);
+    for (const [hash, item] of this.rotated) {
+      if (item.record.expiresAt <= now) this.rotated.delete(hash);
+      else if (item.until <= now && item.replacement) delete item.replacement;
+    }
+    while (this.rotated.size > MAX_ROTATED_TOKENS) this.rotated.delete(this.rotated.keys().next().value as string);
     const busy = this.busyClients();
     for (const [id, client] of this.clients) {
       if (!client.usedAt && !busy.has(id) && !(now - Date.parse(client.createdAt) < UNUSED_CLIENT_TTL_MS)) this.clients.delete(id);

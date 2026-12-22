@@ -141,7 +141,8 @@ export const projectGraduation = (input: ProjectionInput): GraduationProjection 
   let manifestoTotal: number | undefined;
 
   if (input.program === "scienze-biologiche") {
-    const grade = Math.min(30, Math.max(18, Math.round(input.thesis)));
+    const rawThesis = Number.isFinite(input.thesis) ? input.thesis : 18;
+    const grade = Math.min(30, Math.max(18, Math.round(rawThesis)));
     parts.push({ label: `Prova finale (${grade === 30 ? "30 o 30 e lode" : `${grade}/30`})`, points: sbThesisPoints(grade) });
     const honors = sbHonorsPoints(input.honors);
     if (honors) parts.push({ label: `${input.honors} lodi negli esami`, points: honors });
@@ -151,7 +152,8 @@ export const projectGraduation = (input: ProjectionInput): GraduationProjection 
     }
     if (input.honors > 4) notes.push("La tabella ufficiale delle lodi si ferma a 4 (1 punto): oltre non sono previsti punti in più.");
   } else {
-    const thesis = Math.min(9, Math.max(1, Math.round(input.thesis)));
+    const rawThesis = Number.isFinite(input.thesis) ? input.thesis : 1;
+    const thesis = Math.min(9, Math.max(1, Math.round(rawThesis)));
     const withAbroad = input.abroad ? Math.min(9, thesis + 1) : thesis;
     parts.push({ label: `Tesi e discussione (${thesis} ${thesis === 1 ? "punto" : "punti"})`, points: thesis });
     if (input.abroad) {

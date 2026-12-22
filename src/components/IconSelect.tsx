@@ -9,7 +9,7 @@ import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { listboxIndexForKey, typeaheadIndex } from "../lib/uiPieces";
 import { Icon } from "./Icon";
-import { floatingHost, inputClass, useDialogLayer, useFieldLabelId, useFloatingLayer } from "./ui";
+import { floatingHost, inputClass, useBackCloses, useDialogLayer, useFieldLabelId, useFloatingLayer } from "./ui";
 
 export interface IconSelectOption {
   value: string;
@@ -76,6 +76,10 @@ export function IconSelect({
   const position = useFloatingLayer(open, close, buttonRef, panelRef, "start", sheet);
   // Telefono: pannello modale (pagina bloccata, Tab dentro, focus all'elenco e poi di nuovo al campo).
   useDialogLayer(open && sheet, { panelRef, areaRef: backdropRef, returnFocusRef: buttonRef });
+  useBackCloses(open && sheet, () => {
+    close(true);
+    return true;
+  });
 
   const openList = () => {
     if (disabled) return;

@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { m } from "framer-motion";
 import { format, parseISO } from "date-fns";
 import { it } from "date-fns/locale";
@@ -35,15 +36,22 @@ const shortDate = (date: string) => format(parseISO(date), "d MMM yyyy", { local
 const TEXT = CAREER_TEXT;
 
 export function CareerView() {
-  const store = useStudyStore();
-  const { exams, subjects, updatePreferences, setActiveView } = store;
+  const { exams, subjects, rawPreferences, updatePreferences, setActiveView } = useStudyStore(
+    useShallow((state) => ({
+      exams: state.exams,
+      subjects: state.subjects,
+      rawPreferences: state.preferences,
+      updatePreferences: state.updatePreferences,
+      setActiveView: state.setActiveView
+    }))
+  );
   // Il corso di laurea cambia CFU totali e la sezione Corso di laurea: si sceglie solo in
   // Impostazioni (categoria Profilo), qui resta in sola lettura con il collegamento.
   const openDegreeSettings = () => {
     requestSettingsSection("profilo");
     setActiveView("settings");
   };
-  const preferences = selectPreferences(store);
+  const preferences = selectPreferences({ preferences: rawPreferences });
   const program: DegreeProgramId = isDegreeProgramId(preferences.degreeProgram) ? preferences.degreeProgram : "barb";
   const [gradeExam, setGradeExam] = useState<Exam | null>(null);
   const [gradeOpen, setGradeOpen] = useState(false);

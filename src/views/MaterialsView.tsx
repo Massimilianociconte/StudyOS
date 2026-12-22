@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Attachment, Note } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
 import { selectableSubjects, shortDate, subjectColor, subjectName } from "../lib/selectors";
@@ -88,7 +89,21 @@ export function MaterialsView() {
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [showAllNotes, setShowAllNotes] = useState(false);
   const notesHeadingRef = useRef<HTMLHeadingElement>(null);
-  const { attachments, notes, subjects, tasks, events, sessions, exams, addAttachment, addExternalAttachment, updateAttachment, deleteAttachment } = useStudyStore();
+  const { attachments, notes, subjects, tasks, events, sessions, exams, addAttachment, addExternalAttachment, updateAttachment, deleteAttachment } = useStudyStore(
+    useShallow((state) => ({
+      attachments: state.attachments,
+      notes: state.notes,
+      subjects: state.subjects,
+      tasks: state.tasks,
+      events: state.events,
+      sessions: state.sessions,
+      exams: state.exams,
+      addAttachment: state.addAttachment,
+      addExternalAttachment: state.addExternalAttachment,
+      updateAttachment: state.updateAttachment,
+      deleteAttachment: state.deleteAttachment
+    }))
+  );
   // Un filtro salvato su una materia poi eliminata non deve nascondere tutto.
   const subjectFilter = subjects.some((subject) => subject.id === savedSubjectFilter) ? savedSubjectFilter : "";
   // File fuori dalla riga sincronizzata: copia locale, caricamenti e download (src/lib/attachmentSync.ts).

@@ -4,6 +4,28 @@ import { COLLECTIONS, countEntities, normalizeCollections } from "./collections"
 
 export type BackupScope = NonNullable<BackupEnvelope["scope"]>;
 
+const MIN_KDF_ITERATIONS = 100_000;
+const MAX_KDF_ITERATIONS = 5_000_000;
+
+const isValidCryptoRecord = (value: unknown): value is VaultRecord => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    record.algorithm === "AES-GCM" &&
+    record.kdf === "PBKDF2-SHA256" &&
+    typeof record.salt === "string" &&
+    record.salt.length > 0 &&
+    typeof record.iv === "string" &&
+    record.iv.length > 0 &&
+    typeof record.payload === "string" &&
+    record.payload.length > 0 &&
+    typeof record.iterations === "number" &&
+    Number.isSafeInteger(record.iterations) &&
+    record.iterations >= MIN_KDF_ITERATIONS &&
+    record.iterations <= MAX_KDF_ITERATIONS
+  );
+};
+
 export const createBackupEnvelope = async (
   snapshot: StudySnapshot,
   settings: UserSettings,
@@ -54,6 +76,7 @@ export const readBackupEnvelope = async (file: File) => {
     throw new Error("Backup StudyOS non valido.");
   }
   if (parsed.encrypted && !parsed.crypto) throw new Error("Backup cifrato incompleto.");
+  if (parsed.encrypted && !isValidCryptoRecord(parsed.crypto)) throw new Error("Backup cifrato non valido.");
   if (!parsed.encrypted && !parsed.data) throw new Error("Backup senza dati.");
   return parsed;
 };
@@ -64,8 +87,9 @@ export const snapshotFromBackup = async (backup: BackupEnvelope, passphrase?: st
     raw = backup.data;
   } else {
     if (!backup.crypto || !passphrase) throw new Error("Passphrase richiesta per questo backup.");
+    if (!isValidCryptoRecord(backup.crypto)) throw new Error("Backup cifrato non valido.");
     try {
-      raw = JSON.parse(await decryptString(backup.crypto as VaultRecord, passphrase));
+      raw = JSON.parse(await decryptString(backup.crypto, passphrase));
     } catch {
       throw new Error("Passphrase del backup non valida.");
     }
@@ -81,7 +105,7 @@ export const snapshotFromBackup = async (backup: BackupEnvelope, passphrase?: st
     throw new Error("Backup con versione o ambito non valido.");
   }
   const target = scope === "calendar" ? "events" : scope === "tasks" || scope === "subjects" ? scope : undefined;
-  const present = COLLECTIONS.filter((key) => key in source);
+  const present = COLLECTIONS.filter((key) => Object.hasOwn(source, key));
   // Le copie storiche possono precedere le nuove collezioni.
   if (!present.length || (target && !present.includes(target))) {
     throw new Error("Backup incompleto.");
@@ -102,7 +126,7 @@ export const snapshotFromBackup = async (backup: BackupEnvelope, passphrase?: st
   const collections = normalizeCollections(source);
   const snapshot = { version: 1 as const, exportedAt: backup.exportedAt, ...collections };
   if (inferBackupScope(backup, snapshot) === "full" &&
-      !["subjects", "tasks", "events", "exams", "sessions"].every((key) => key in source)) {
+      !["subjects", "tasks", "events", "exams", "sessions"].every((key) => Object.hasOwn(source, key))) {
     throw new Error("Backup incompleto.");
   }
   return snapshot;

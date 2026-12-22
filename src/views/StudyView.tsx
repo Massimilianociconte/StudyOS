@@ -97,10 +97,19 @@ const sessionWhen = (iso: string) => {
 const KIND_ICON: Record<TimerKind, string> = { pomodoro: "Timer", timer: "Hourglass", stopwatch: "Clock" };
 
 export function StudyView() {
-  const store = useStudyStore();
-  const { sessions, topics, subjects, reviewTopic, updateTopic, setActiveView } = store;
+  const { sessions, topics, subjects, preferences, reviewTopic, updateTopic, setActiveView } = useStudyStore(
+    useShallow((state) => ({
+      sessions: state.sessions,
+      topics: state.topics,
+      subjects: state.subjects,
+      preferences: state.preferences,
+      reviewTopic: state.reviewTopic,
+      updateTopic: state.updateTopic,
+      setActiveView: state.setActiveView
+    }))
+  );
   // 0 o mancante (dati vecchi, agente): niente percentuale né "su 0 h".
-  const weeklyTarget = weeklyTargetOf(selectPreferences(store).weeklyTargetMinutes);
+  const weeklyTarget = weeklyTargetOf(selectPreferences({ preferences }).weeklyTargetMinutes);
   // Collegate: la ricerca (o un altro punto dell'app) apre gli argomenti anche con Studio già aperto.
   const [topicsOpen, setTopicsOpen] = useLinkedUiState("study.topicsOpen", false, { scope: "tab", validate: isBoolean });
   // Materia degli argomenti nel riquadro: "" tutte. null quando lo apre un collegamento da un'altra

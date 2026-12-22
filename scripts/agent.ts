@@ -6,6 +6,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findAgentTool } from "../src/agent/catalog";
 import { AGENT_HUB_ORIGIN, AGENT_MCP_PATH, AGENT_PORT } from "../src/agent/constants";
 import { HttpHub, type HubSnapshot } from "../src/agent/httpHub";
 import type { PersistedOauth } from "../src/agent/oauth";
@@ -87,7 +88,12 @@ const readBody = (req: IncomingMessage, limit = 262_144) => new Promise<string>(
 
 const nodeToRequest = async (req: IncomingMessage) => {
   const host = req.headers.host ?? `127.0.0.1:${AGENT_PORT}`;
-  const url = `http://${host}${req.url ?? "/"}`;
+  let url: string;
+  try {
+    url = new URL(req.url ?? "/", `http://${host}`).toString();
+  } catch {
+    throw new Error("bad_host");
+  }
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (typeof value === "string") headers.set(key, value);
@@ -96,7 +102,11 @@ const nodeToRequest = async (req: IncomingMessage) => {
   const method = req.method ?? "GET";
   const hasBody = method !== "GET" && method !== "HEAD";
   const body = hasBody ? await readBody(req) : undefined;
-  return new Request(url, { method, headers, body });
+  try {
+    return new Request(url, { method, headers, body });
+  } catch {
+    throw new Error("bad_host");
+  }
 };
 
 const writeNodeResponse = async (res: ServerResponse, response: Response) => {
@@ -161,10 +171,12 @@ const runHub = async () => {
       .then((request) => hub.handle(request))
       .then((response) => writeNodeResponse(res, response))
       .catch((error) => {
-        const payload = error instanceof Error && error.message === "payload";
+        const msg = error instanceof Error ? error.message : "";
+        const payload = msg === "payload";
+        const badHost = msg === "bad_host";
         if (!res.headersSent) {
-          res.writeHead(payload ? 413 : 500, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-          res.end(JSON.stringify({ error: payload ? "Richiesta troppo grande." : "Errore interno." }));
+          res.writeHead(payload ? 413 : badHost ? 400 : 500, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify({ error: payload ? "Richiesta troppo grande." : badHost ? "Host non valido." : "Errore interno." }));
         } else res.end();
       });
   });
@@ -192,6 +204,7 @@ const runHub = async () => {
 // MCP su stdio: un messaggio JSON per riga. Il vecchio framing Content-Length resta accettato e riceve risposte nello stesso formato.
 let stdinBuffer = Buffer.alloc(0);
 let legacyFraming = false;
+let discardingLine = false;
 const STDIN_LIMIT = 1_000_000;
 
 const send = (message: unknown) => {
@@ -275,6 +288,28 @@ const postToHub = (raw: string) => fetch(`${AGENT_HUB_ORIGIN}${AGENT_MCP_PATH}`,
   body: raw
 });
 
+const isSafeToRetry = (message: unknown): boolean => {
+  if (!message || typeof message !== "object" || Array.isArray(message)) return false;
+  const { method, params } = message as { method?: unknown; params?: unknown };
+  if (
+    method === "initialize"
+    || method === "ping"
+    || method === "server/discover"
+    || method === "tools/list"
+    || method === "resources/list"
+    || method === "prompts/list"
+    || method === "resources/templates/list"
+  ) return true;
+  if (method === "tools/call" && params && typeof params === "object") {
+    const name = (params as { name?: unknown }).name;
+    if (typeof name === "string") {
+      const tool = findAgentTool(name);
+      return Boolean(tool && (tool.risk === "read" || tool.idempotent));
+    }
+  }
+  return false;
+};
+
 const forward = async (raw: string) => {
   let message: unknown;
   try {
@@ -288,7 +323,11 @@ const forward = async (raw: string) => {
   try {
     response = await postToHub(raw);
   } catch {
-    // Il programma agenti si è chiuso: lo riavvia una volta e ripete.
+    // Ritenta dopo il riavvio solo le chiamate di scoperta/lettura/idempotenti, mai le scritture generiche.
+    if (!isSafeToRetry(message)) {
+      if (id !== undefined) send(rpcFailure(id, -32603, "Il programma agenti non risponde. Controlla se l'azione è stata eseguita prima di ripeterla."));
+      return;
+    }
     try {
       await ensureHub();
       await readSecrets();
@@ -316,14 +355,23 @@ const runStdio = async () => {
   const inflight = new Set<Promise<void>>();
   // Ogni richiesta parte subito: una conferma in attesa non blocca ping, letture o annullamenti.
   process.stdin.on("data", (chunk: Buffer) => {
-    stdinBuffer = Buffer.concat([stdinBuffer, chunk]);
+    if (discardingLine) {
+      const nl = chunk.indexOf(0x0a);
+      if (nl === -1) return;
+      discardingLine = false;
+      stdinBuffer = chunk.subarray(nl + 1);
+    } else {
+      stdinBuffer = Buffer.concat([stdinBuffer, chunk]);
+    }
     for (;;) {
       let raw: string | undefined;
       try {
         raw = takeMessage();
       } catch (error) {
+        const message = error instanceof Error ? error.message : "Messaggio MCP non valido.";
+        if (message === "Messaggio MCP troppo grande.") discardingLine = true;
         stdinBuffer = Buffer.alloc(0);
-        send(rpcFailure(null, -32700, error instanceof Error ? error.message : "Messaggio MCP non valido."));
+        send(rpcFailure(null, -32700, message));
         return;
       }
       if (raw === undefined) return;

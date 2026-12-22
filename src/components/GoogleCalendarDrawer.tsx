@@ -108,7 +108,11 @@ export function GoogleCalendarDrawer({ open, onClose }: Props) {
 
   const handleAutoSyncToggle = async (checked: boolean) => {
     setError("");
-    await updateGoogleCalendarPreferences({ autoSync: checked });
+    try {
+      await updateGoogleCalendarPreferences({ autoSync: checked });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Aggiornamento sincronizzazione automatica non riuscito.");
+    }
   };
 
   const handleSyncTasksToggle = async (checked: boolean) => {
@@ -123,7 +127,11 @@ export function GoogleCalendarDrawer({ open, onClose }: Props) {
 
   const handleCategoryChange = async (category: EventCategory) => {
     setError("");
-    await updateGoogleCalendarPreferences({ defaultCategory: category });
+    try {
+      await updateGoogleCalendarPreferences({ defaultCategory: category });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Aggiornamento categoria non riuscito.");
+    }
   };
 
   const handleDisconnect = async () => {

@@ -106,10 +106,10 @@ export function SectionTitle({
 }) {
   const asideBox = aside ? <div className="absolute right-0 top-0 sm:static">{aside}</div> : null;
   return (
-    <div className={`mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between ${aside ? "relative" : ""}`}>
+    <div className={`mb-3 flex flex-col gap-2 sm:mb-5 sm:flex-row sm:items-end sm:justify-between sm:gap-3 ${aside ? "relative" : ""}`}>
       <div className={`min-w-0 ${aside ? "pr-14 sm:pr-0" : ""}`}>
         <h2 className="min-w-0 text-balance text-2xl font-black leading-tight [overflow-wrap:break-word] md:text-3xl xl:text-4xl">{title}</h2>
-        {subtitle ? <p className="safe-text mt-1 max-w-2xl text-sm font-medium text-[var(--muted)]">{subtitle}</p> : null}
+        {subtitle ? <p className="safe-text mt-0.5 max-w-2xl text-xs font-medium text-[var(--muted)] sm:mt-1 sm:text-sm">{subtitle}</p> : null}
       </div>
       {action ? (
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 empty:hidden">
@@ -348,9 +348,14 @@ export function Segmented<T extends string>({
       : undefined;
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
     const index = options.findIndex((option) => option.id === value);
-    const next = options[(index + (event.key === "ArrowRight" ? 1 : -1) + options.length) % options.length];
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % options.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + options.length) % options.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = options.length - 1;
+    if (nextIndex < 0) return;
+    const next = options[nextIndex];
     event.preventDefault();
     onChange(next.id);
     requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus());
@@ -543,7 +548,11 @@ export function useDialogLayer(
       // Tab resta dentro il pannello (aria-modal): niente focus sugli elementi della pagina sotto.
       const panel = panelRef.current;
       if (event.key !== "Tab" || !panel) return;
-      const focusable = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => element.offsetParent !== null && element.tabIndex >= 0);
+      // offsetParent è null per elementi `position: fixed`: getClientRects() vede tutti i visibili.
+      const focusable = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => {
+        if (element.tabIndex < 0 || element.getClientRects().length === 0) return false;
+        return window.getComputedStyle(element).visibility !== "hidden";
+      });
       if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];

@@ -26,7 +26,7 @@ export const taskElapsedSeconds = (task: Task, now: Date = new Date()) => {
   const startedAt = safeDateMs(task.timerStartedAt);
   if (!startedAt) return Math.max(0, Math.round(base));
 
-  return Math.max(0, Math.round(base + (now.getTime() - startedAt) / 1000));
+  return Math.max(0, Math.round(base + Math.max(0, (now.getTime() - startedAt) / 1000)));
 };
 
 export const secondsToTaskMinutes = (seconds: number) => Math.max(0, Math.round(seconds / 60));

@@ -4,6 +4,7 @@
  */
 import { GROUP_NAME_MAX } from "../lib/groups";
 import { cutAtRunBoundary, institutionalEmail, redactEmails } from "../lib/institutionalEmail";
+import { validSubjectOrder, validSubjectSort } from "../lib/subjectSort";
 
 /** Lunghezza dei testi lunghi (descrizioni, note) negli elenchi. */
 export const BRIEF_MAX = 300;
@@ -30,10 +31,29 @@ export const rebuiltFromClip = (stored: string | undefined, incoming: unknown, m
 /** Campi mai inviati: copertine e file incorporati, stato interno del timer, UID e impronte degli import. */
 const HIDDEN_FIELDS = new Set(["cover", "dataUrl", "storedFile", "avatarDataUrl", "timerStartedAt", "timerAccumulatedSeconds", "timerLastReminderAt", "sourceUid", "sourceStamp"]);
 
+const scrubEntityValue = (value: unknown, depth: number): unknown => {
+  if (typeof value === "string") return value.startsWith("data:") ? undefined : value;
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= 12) return Array.isArray(value) ? [] : {};
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => {
+      const cleaned = scrubEntityValue(entry, depth + 1);
+      return cleaned === undefined && typeof entry === "string" && entry.startsWith("data:") ? [] : [cleaned];
+    });
+  }
+  const output: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (HIDDEN_FIELDS.has(key)) continue;
+    if (typeof entry === "string" && entry.startsWith("data:")) continue;
+    output[key] = scrubEntityValue(entry, depth + 1);
+  }
+  return output;
+};
+
 /**
- * Copia di un'entità senza i campi nascosti e senza stringhe data: (foto, file).
- * `brief` accorcia i testi lunghi negli elenchi; il dettaglio li restituisce interi. I campi accorciati
- * finiscono in `truncated`, così l'agente sa che il testo continua (prima vedeva solo «…»).
+ * Copia di un'entità senza i campi nascosti e senza stringhe data: (foto, file) a ogni profondità.
+ * `brief` accorcia i testi lunghi negli elenchi (solo al primo livello); il dettaglio li restituisce interi.
+ * I campi accorciati finiscono in `truncated`, così l'agente sa che il testo continua (prima vedeva solo «…»).
  */
 export const publicEntity = (item: object, extra: Record<string, unknown> = {}, brief: readonly string[] = []) => {
   const output: Record<string, unknown> = {};
@@ -45,7 +65,7 @@ export const publicEntity = (item: object, extra: Record<string, unknown> = {}, 
       output[key] = clipped(value, BRIEF_MAX);
       truncated.push(key);
     } else {
-      output[key] = value;
+      output[key] = scrubEntityValue(value, 1);
     }
   }
   return { ...output, ...extra, ...(truncated.length ? { truncated } : {}) };
@@ -145,6 +165,8 @@ export const publicPreferences = (item: {
   sbThesisGrade?: number;
   barbThesisPoints?: number;
   abroad?: boolean;
+  subjectSort?: string;
+  subjectOrder?: string[];
 }) => ({
   displayName: item.displayName,
   weeklyTargetMinutes: item.weeklyTargetMinutes,
@@ -153,7 +175,9 @@ export const publicPreferences = (item: {
   degreeProgram: item.degreeProgram,
   sbThesisGrade: item.sbThesisGrade,
   barbThesisPoints: item.barbThesisPoints,
-  abroad: item.abroad ?? false
+  abroad: item.abroad ?? false,
+  subjectSort: validSubjectSort(item.subjectSort),
+  subjectOrder: validSubjectOrder(item.subjectOrder)
 });
 
 /**

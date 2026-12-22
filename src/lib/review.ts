@@ -17,6 +17,7 @@ export const REVIEW_RATING_LABEL: Record<ReviewRating, string> = {
 
 const DEFAULT_EASE = 2.5;
 const MIN_EASE = 1.3;
+const MAX_EASE = 3.0;
 const MAX_INTERVAL_DAYS = 365;
 
 type ReviewInput = Pick<StudyTopic, "completedReviews" | "intervalDays" | "ease">;
@@ -35,7 +36,7 @@ const MEMORIZATION: Record<ReviewRating, StudyTopic["memorization"]> = { again: 
 /** Calcola il prossimo ripasso. La data è la mezzanotte locale del giorno previsto. */
 export const scheduleReview = (topic: ReviewInput, rating: ReviewRating, now: Date = new Date()): ReviewOutcome => {
   const previous = Math.max(0, topic.intervalDays ?? 0);
-  const baseEase = topic.ease ?? DEFAULT_EASE;
+  const baseEase = typeof topic.ease === "number" && Number.isFinite(topic.ease) ? topic.ease : DEFAULT_EASE;
   let ease = baseEase;
   let interval: number;
 
@@ -57,7 +58,7 @@ export const scheduleReview = (topic: ReviewInput, rating: ReviewRating, now: Da
       break;
   }
 
-  ease = Math.round(Math.max(MIN_EASE, ease) * 100) / 100;
+  ease = Math.round(Math.min(MAX_EASE, Math.max(MIN_EASE, ease)) * 100) / 100;
   interval = Math.min(MAX_INTERVAL_DAYS, Math.max(1, interval));
   return {
     intervalDays: interval,
@@ -72,13 +73,13 @@ export const scheduleReview = (topic: ReviewInput, rating: ReviewRating, now: Da
 /** Argomenti da ripassare entro oggi (scaduti inclusi), dal più urgente. */
 export const dueTopics = <T extends Pick<StudyTopic, "nextReviewDate" | "archived">>(topics: T[], now: Date = new Date()) => {
   const limit = endOfDay(now).getTime();
-  return topics
-    .filter((topic) => {
-      if (topic.archived) return false;
-      const time = parseISO(topic.nextReviewDate).getTime();
-      return Number.isFinite(time) && time <= limit;
-    })
-    .sort((a, b) => a.nextReviewDate.localeCompare(b.nextReviewDate));
+  const due: { topic: T; time: number }[] = [];
+  for (const topic of topics) {
+    if (topic.archived) continue;
+    const time = parseISO(topic.nextReviewDate).getTime();
+    if (Number.isFinite(time) && time <= limit) due.push({ topic, time });
+  }
+  return due.sort((a, b) => a.time - b.time).map((entry) => entry.topic);
 };
 
 type SubjectState = Pick<Subject, "status" | "archived">;

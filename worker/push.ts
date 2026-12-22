@@ -3,7 +3,7 @@
 // endpoint scaduti (404/410). Nessuna chiave di servizio: solo la chiave publishable e il segreto
 // condiviso. Nei log solo conteggi, mai titoli, testi o endpoint.
 import { VAPID_PUBLIC_KEY } from "../src/lib/pushKeys";
-import { sendWebPush, type WebPushSubscription } from "./webPush";
+import { PUSH_TIMEOUT_MS, importEcPrivateKey, sendWebPush, type WebPushSubscription } from "./webPush";
 
 export interface PushEnv {
   STUDYOS_PUSH_SECRET?: string;
@@ -120,6 +120,38 @@ export function parseNotification(value: unknown): PushNotification | null {
 export type PushTarget = WebPushSubscription & { account?: string };
 
 const ACCOUNT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IPV4_LITERAL = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const ALLOWED_PUSH_HOSTS = new Set([
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "push.services.mozilla.com",
+  "jmt17.google.com",
+  "web.push.apple.com"
+]);
+const ALLOWED_PUSH_SUFFIXES = [
+  ".push.services.mozilla.com",
+  ".push.apple.com",
+  ".notify.windows.com"
+];
+
+export function isAllowedPushEndpoint(url: URL): boolean {
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  if (url.port && url.port !== "443") return false;
+  const host = url.hostname.toLowerCase();
+  if (!host || host.endsWith(".") || host.startsWith("[") || IPV4_LITERAL.test(host)) return false;
+  return ALLOWED_PUSH_HOSTS.has(host) || ALLOWED_PUSH_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length);
+}
+
+const classifyPushError = (error: unknown): "timeout" | "network" | "crypto" => {
+  if (error instanceof Error) {
+    if (error.name === "TimeoutError" || error.name === "AbortError") return "timeout";
+    if (/^(OperationError|InvalidAccessError|DataError|SyntaxError)$/.test(error.name) || /base64url|p256dh|auth|chiave|messaggio push/i.test(error.message)) {
+      return "crypto";
+    }
+  }
+  return "network";
+};
 
 export function parseSubscription(value: unknown): PushTarget | null {
   if (!value || typeof value !== "object") return null;
@@ -136,7 +168,7 @@ export function parseSubscription(value: unknown): PushTarget | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || url.username || url.password) return null;
+  if (!isAllowedPushEndpoint(url)) return null;
   // L'account va nel messaggio cifrato: il service worker non mostra le push di un account che non è
   // più quello entrato su quel dispositivo. Un valore strano si ignora (la push parte senza).
   return typeof account === "string" && ACCOUNT.test(account)
@@ -167,7 +199,8 @@ async function reportGone(env: PushEnv, endpoints: string[]): Promise<number | n
     const response = await fetch(`${env.STUDYOS_SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/rpc/push_gone`, {
       method: "POST",
       headers: { apikey: env.STUDYOS_SUPABASE_KEY, "content-type": "application/json" },
-      body: JSON.stringify({ p_secret: env.STUDYOS_PUSH_SECRET, p_endpoints: endpoints })
+      body: JSON.stringify({ p_secret: env.STUDYOS_PUSH_SECRET, p_endpoints: endpoints }),
+      signal: AbortSignal.timeout(PUSH_TIMEOUT_MS)
     });
     if (!response.ok) {
       await response.body?.cancel();
@@ -219,25 +252,39 @@ export async function handlePush(request: Request, env: PushEnv, publicKey: stri
   }
 
   const plain = JSON.stringify(notification);
-  const options = { publicKey, privateKey, subject: VAPID_SUBJECT, topic: notification.tag };
   const gone: string[] = [];
   const statuses: Record<string, number> = {};
+  const reasons: Record<string, number> = {};
   let sent = 0;
   let failed = 0;
-  await eachLimited([...unique.values()], PUSH_CONCURRENCY, async (subscription) => {
+  let vapidKey: CryptoKey | undefined;
+  if (unique.size > 0) {
     try {
-      const payload = subscription.account ? JSON.stringify({ ...notification, account: subscription.account }) : plain;
-      const { status } = await sendWebPush(subscription, payload, options);
-      statuses[status] = (statuses[status] ?? 0) + 1;
-      if (status >= 200 && status < 300) sent += 1;
-      else if (status === 404 || status === 410) gone.push(subscription.endpoint);
-      else failed += 1;
+      vapidKey = await importEcPrivateKey(publicKey, privateKey, "ECDSA");
     } catch {
-      failed += 1;
+      failed = unique.size;
+      reasons.crypto = unique.size;
     }
-  });
+  }
+  if (vapidKey) {
+    const options = { publicKey, privateKey, subject: VAPID_SUBJECT, topic: notification.tag, vapidKey };
+    await eachLimited([...unique.values()], PUSH_CONCURRENCY, async (subscription) => {
+      try {
+        const payload = subscription.account ? JSON.stringify({ ...notification, account: subscription.account }) : plain;
+        const { status } = await sendWebPush(subscription, payload, options);
+        statuses[status] = (statuses[status] ?? 0) + 1;
+        if (status >= 200 && status < 300) sent += 1;
+        else if (status === 404 || status === 410) gone.push(subscription.endpoint);
+        else failed += 1;
+      } catch (error) {
+        failed += 1;
+        const bucket = classifyPushError(error);
+        reasons[bucket] = (reasons[bucket] ?? 0) + 1;
+      }
+    });
+  }
 
   const removed = await reportGone(env, gone);
-  console.log(JSON.stringify({ push: { total: unique.size, sent, gone: gone.length, failed, skipped, removed, statuses } }));
+  console.log(JSON.stringify({ push: { total: unique.size, sent, gone: gone.length, failed, skipped, removed, statuses, ...(Object.keys(reasons).length ? { reasons } : {}) } }));
   return json(200, { sent, gone: gone.length });
 }

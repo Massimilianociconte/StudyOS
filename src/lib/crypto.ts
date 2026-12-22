@@ -54,9 +54,21 @@ export const makePassphraseVerifier = async (passphrase: string, existingSalt?: 
   return { salt: toBase64(salt), hash: toBase64(bits) };
 };
 
+const constantTimeEqualBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let index = 0; index < a.length; index += 1) diff |= a[index] ^ b[index];
+  return diff === 0;
+};
+
 export const verifyPassphrase = async (passphrase: string, salt: string, hash: string) => {
+  if (typeof hash !== "string" || !hash) return false;
   const verifier = await makePassphraseVerifier(passphrase, salt);
-  return verifier.hash === hash;
+  try {
+    return constantTimeEqualBytes(fromBase64(verifier.hash), fromBase64(hash));
+  } catch {
+    return false;
+  }
 };
 
 /**

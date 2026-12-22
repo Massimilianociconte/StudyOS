@@ -21,6 +21,7 @@ export function StandaloneReminders() {
   const [day, setDay] = useState(() => todayYmd());
   const [time, setTime] = useState("09:00");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const wasAdding = useRef(false);
@@ -33,6 +34,7 @@ export function StandaloneReminders() {
   const list = listedReminders(reminders);
 
   const save = async () => {
+    if (busy) return;
     const text = title.trim();
     if (!text) {
       setError(T.missingTitle);
@@ -43,11 +45,14 @@ export function StandaloneReminders() {
       setError(T.badWhen);
       return;
     }
+    setBusy(true);
     try {
       await addReminder({ title: text.slice(0, 200), remindAt });
     } catch {
       setError(T.addFailed);
       return;
+    } finally {
+      setBusy(false);
     }
     setTitle("");
     setError("");
@@ -90,7 +95,7 @@ export function StandaloneReminders() {
             <Button variant="ghost" onClick={() => setAdding(false)}>
               {T.cancel}
             </Button>
-            <Button type="submit" variant="primary" icon="Check">
+            <Button type="submit" variant="primary" icon="Check" disabled={busy}>
               {T.save}
             </Button>
           </div>
@@ -107,7 +112,12 @@ export function StandaloneReminders() {
                 <p className="text-xs font-bold text-[var(--muted)]">{format(parseISO(item.remindAt), "EEEE d MMMM · HH:mm", { locale: it })}</p>
                 {item.linkedEntityType ? <p className="text-xs text-[var(--muted)]">{T.linked(T.entity[item.linkedEntityType] ?? item.linkedEntityType)}</p> : null}
               </div>
-              <Button variant="soft" icon="Check" aria-label={T.doneAria(item.title)} onClick={() => void updateReminder(item.id, { done: true })}>
+              <Button
+                variant="soft"
+                icon="Check"
+                aria-label={T.doneAria(item.title)}
+                onClick={() => void updateReminder(item.id, { done: true }).catch(() => setError(T.addFailed))}
+              >
                 {T.done}
               </Button>
               {confirmRemove === item.id ? (
@@ -118,7 +128,7 @@ export function StandaloneReminders() {
                     icon="Trash2"
                     onConfirm={() => {
                       setConfirmRemove(null);
-                      void deleteReminder(item.id);
+                      void deleteReminder(item.id).catch(() => setError(T.addFailed));
                     }}
                     onCancel={() => setConfirmRemove(null)}
                   />

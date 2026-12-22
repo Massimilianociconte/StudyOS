@@ -5,17 +5,19 @@ import { useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as 
 import { addDays, format, isSameDay, isSameMonth, parseISO, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
 import type { Exam, Task } from "../../types";
+import { Icon } from "../Icon";
 import { SharedMark } from "../SharedMark";
 import { timeLabel } from "../../lib/selectors";
-import { WEEKDAY_SHORT } from "../../lib/labels";
+import { WEEKDAY_SHORT, capitalizeFirst } from "../../lib/labels";
 import { CALENDAR_VIEW_TEXT } from "../../lib/labels/calendar";
-import { addDays as addYmdDays, daysInclusive } from "../../lib/datePicker";
+import { addDays as addYmdDays, daysInclusive, todayYmd } from "../../lib/datePicker";
 import type { Holiday } from "../../lib/holidays";
 import { dotColor, holidayBars, holidayId, holidayPaint, isBarEvent, laneRows, monthDots, monthItemBudget, occasionText, weekStartsOf } from "../../lib/calendarRender";
 import { EVENT_TYPE_COLORS } from "../../lib/eventColors";
 import { EventBar, HolidayChip, TypeIcon, eventBars, useEventPaint, useEventTheme } from "./bars";
 import { ExamChip, TaskChip } from "./chips";
-import { canDrag, defaultStartFor, editOccurrence, pointerPoint, sharedOutline, sharedOutlineClass } from "./shared";
+import { EventRow } from "./DayList";
+import { canDrag, defaultStartFor, editOccurrence, eventOrigin, pointerPoint, sharedOutline, sharedOutlineClass } from "./shared";
 import type { CalendarOccurrence, Handlers } from "./types";
 
 /** Corsie di barre per riga: oltre, la barra si conta nel "+N" dei suoi giorni. */
@@ -34,7 +36,9 @@ export function MonthGrid({
   exams,
   holidays = [],
   handlers,
-  onPickDay
+  onPickDay,
+  selectedDay,
+  onSelectDay
 }: {
   days: Date[];
   month: Date;
@@ -45,12 +49,17 @@ export function MonthGrid({
   holidays?: Holiday[];
   handlers: Handlers;
   onPickDay: (day: Date) => void;
+  /** Giorno evidenziato nella griglia mobile (con riepilogo inline sotto il mese). */
+  selectedDay?: Date;
+  onSelectDay?: (day: Date) => void;
 }) {
   const [dropDay, setDropDay] = useState<string | null>(null);
+  const [showDone, setShowDone] = useState(false);
   const grab = useRef<Grab | null>(null);
   const theme = useEventTheme();
   const paintOf = useEventPaint();
   const now = new Date();
+  const activeDay = selectedDay ?? (isSameMonth(now, month) ? now : startOfDay(month));
   const bars = eventBars(occurrences);
   const barById = new Map(bars.map((bar) => [bar.id, bar]));
   const holidayById = new Map(holidays.map((holiday) => [holidayId(holiday), holiday]));
@@ -61,6 +70,26 @@ export function MonthGrid({
   const examDot = dotColor(EVENT_TYPE_COLORS.exam, theme);
   const taskDot = dotColor(EVENT_TYPE_COLORS.deadline, theme);
   const dotOf = (item: CalendarOccurrence) => dotColor(paintOf(item, handlers.subjects).color, theme);
+  const hasGcal = occurrences.some((item) => eventOrigin(item) === "gcal");
+  const hasGtask = occurrences.some((item) => eventOrigin(item) === "gtask");
+  const hasExams = exams.length > 0;
+  const pickMobileDay = (day: Date) => (onSelectDay ? onSelectDay(day) : onPickDay(day));
+
+  // Dati del giorno selezionato per il riepilogo mobile sotto la griglia.
+  const selectedYmd = todayYmd(activeDay);
+  const selectedHolidays = holidays.filter((holiday) => holiday.date === selectedYmd);
+  const selectedExams = exams.filter((exam) => isSameDay(parseISO(exam.date), activeDay));
+  const selectedBars = bars.filter((bar) => bar.startDay <= selectedYmd && bar.endDay >= selectedYmd);
+  const selectedTimed = timed
+    .filter((item) => isSameDay(parseISO(item.start), activeDay))
+    .sort((a, b) => a.start.localeCompare(b.start));
+  const selectedTasks = tasks.filter((task) => task.dueDate && isSameDay(parseISO(task.dueDate), activeDay));
+  const activeBars = selectedBars.filter((bar) => bar.item.status !== "done");
+  const doneBars = selectedBars.filter((bar) => bar.item.status === "done");
+  const activeTasks = selectedTasks.filter((task) => task.status !== "done");
+  const doneTasks = selectedTasks.filter((task) => task.status === "done");
+  const selectedCount = selectedExams.length + selectedTimed.length + selectedBars.length + selectedTasks.length;
+  const doneCount = doneBars.length + doneTasks.length;
 
   /** Click, trascinamento e rilascio su un giorno (fondo, numero e voci della cella). */
   const dayTarget = (day: Date, key: string) => ({
@@ -108,22 +137,27 @@ export function MonthGrid({
         return (
           <div
             key={row.weekStart}
-            className="grid min-h-[68px] grid-cols-7 gap-x-1 gap-y-0.5 sm:min-h-[112px] sm:gap-x-1.5"
+            className="grid min-h-[52px] grid-cols-7 gap-x-1 gap-y-0.5 sm:min-h-[112px] sm:gap-x-1.5"
             style={{ gridTemplateRows: `auto ${row.lanes ? `repeat(${row.lanes}, auto) ` : ""}1fr` }}
           >
             {/* fondo di ogni giorno: tutta l'altezza della riga */}
             {week.map((day, column) => {
               const key = day.toISOString();
               const today = isSameDay(day, now);
+              const selected = isSameDay(day, activeDay);
               return (
                 <div
                   key={`bg-${key}`}
                   role="presentation"
                   title={CALENDAR_VIEW_TEXT.monthCellTitle}
                   {...dayTarget(day, key)}
-                  className={`min-w-0 cursor-copy rounded-[14px] border ${dropDay === key ? "border-[var(--accent)]" : "border-[var(--border)]"} ${
-                    isSameMonth(day, month) ? "" : "opacity-45"
-                  } ${today ? "bg-[var(--surface)]" : "bg-[var(--surface-soft)]"}`}
+                  className={`min-w-0 cursor-copy rounded-[12px] border sm:rounded-[14px] ${
+                    dropDay === key
+                      ? "border-[var(--accent)]"
+                      : selected
+                        ? "border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface-soft))] sm:border-[var(--border)] sm:bg-[var(--surface-soft)]"
+                        : "border-[var(--border)]"
+                  } ${isSameMonth(day, month) ? "" : "opacity-45"} ${today ? "bg-[var(--surface)]" : "bg-[var(--surface-soft)]"}`}
                   style={{ gridColumn: column + 1, gridRow: "1 / -1" }}
                 />
               );
@@ -140,7 +174,7 @@ export function MonthGrid({
                 ...exams.filter((exam) => isSameDay(parseISO(exam.date), day)).map(() => examDot),
                 ...timed.filter((item) => isSameDay(parseISO(item.start), day)).map(dotOf),
                 ...tasks.filter((task) => task.dueDate && isSameDay(parseISO(task.dueDate), day)).map(() => taskDot),
-                ...bars.filter((bar) => bar.startDay <= ymd && bar.endDay >= ymd && !shownBars.has(bar.id)).map((bar) => dotOf(bar.item))
+                ...bars.filter((bar) => bar.startDay <= ymd && bar.endDay >= ymd && (!shownBars.has(bar.id) || bar.startDay === bar.endDay)).map((bar) => dotOf(bar.item))
               ]);
               return (
                 <div
@@ -157,8 +191,10 @@ export function MonthGrid({
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
-                      onPickDay(day);
+                      if (window.matchMedia("(max-width: 639px)").matches && onSelectDay) pickMobileDay(day);
+                      else onPickDay(day);
                     }}
+                    aria-pressed={onSelectDay ? isSameDay(day, activeDay) : undefined}
                     className={`relative grid h-6 min-w-6 grid-cols-1 place-items-center rounded-full px-1 text-xs font-black before:absolute before:-inset-2.5 before:content-[""] hover:bg-[var(--surface-strong)] ${
                       today ? "bg-[var(--accent)] text-[#10131d] hover:bg-[var(--accent)]" : ""
                     }`}
@@ -185,8 +221,8 @@ export function MonthGrid({
                 gridColumn: `${segment.startCol + 1} / ${segment.endCol + 2}`,
                 gridRow: segment.lane + 2
               };
-              const inset = `${segment.continuesBefore ? "" : "ml-1"} ${segment.continuesAfter ? "" : "mr-1"}`;
-              // Telefono: toccare il filo apre il giorno toccato (area di tocco più alta del filo).
+              const inset = `${segment.continuesBefore ? "" : "ml-1.5 sm:ml-1"} ${segment.continuesAfter ? "" : "mr-1.5 sm:mr-1"}`;
+              // Telefono: toccare il filo seleziona il giorno (area di tocco più alta del filo).
               const lineProps = {
                 "aria-hidden": true,
                 onClick: (event: ReactMouseEvent<HTMLSpanElement>) => {
@@ -195,7 +231,7 @@ export function MonthGrid({
                   const columns = segment.endCol - segment.startCol + 1;
                   const offset = Math.min(columns - 1, Math.max(0, Math.floor(((event.clientX - rect.left) / Math.max(1, rect.width)) * columns)));
                   const day = week[segment.startCol + offset];
-                  if (day) onPickDay(day);
+                  if (day) pickMobileDay(day);
                 }
               } as const;
               const lineHit = "relative block h-1 cursor-pointer after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] sm:hidden";
@@ -213,8 +249,10 @@ export function MonthGrid({
               }
               const bar = barById.get(segment.id);
               if (!bar) return null;
+              // Sul telefono solo gli eventi su più giorni disegnano una barra orizzontale (i singoli compaiono nei pallini).
+              const multiDayBar = bar.startDay < bar.endDay;
               return (
-                <div key={segment.id} className={`relative min-w-0 ${inset}`} style={place}>
+                <div key={segment.id} className={`relative min-w-0 ${inset} ${multiDayBar ? "" : "hidden sm:block"}`} style={place}>
                   <span
                     {...lineProps}
                     className={`${lineHit} ${segment.continuesBefore ? "" : "rounded-l-full"} ${segment.continuesAfter ? "" : "rounded-r-full"}`}
@@ -293,6 +331,122 @@ export function MonthGrid({
           </div>
         );
       })}
+
+      {/* Legenda compatta su mobile (solo quando ci sono tipologie/origini multiple). */}
+      {hasExams || hasGcal || hasGtask ? (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] font-bold text-[var(--muted)] sm:hidden">
+          {hasExams ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: examDot }} />
+              Esami
+            </span>
+          ) : null}
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: taskDot }} />
+            Attività
+          </span>
+          {hasGcal ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="h-1.5 w-3 rounded-full bg-[#4285F4]" />
+              Google Cal
+            </span>
+          ) : null}
+          {hasGtask ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="h-2 w-2 rounded-full border border-[#1A73E8]" />
+              G Tasks
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Riepilogo interattivo del giorno selezionato (solo mobile): elimina lo spazio vuoto sotto il mese. */}
+      <section
+        aria-label={capitalizeFirst(format(activeDay, "EEEE d MMMM yyyy", { locale: it }))}
+        className="mt-3 rounded-[18px] border border-[var(--border)] bg-[var(--surface-soft)] p-3 sm:hidden"
+      >
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h4 className={`truncate text-sm font-black ${isSameDay(activeDay, now) ? "text-[var(--accent-ink)]" : ""}`}>
+              {capitalizeFirst(format(activeDay, "EEEE d MMMM", { locale: it }))}
+            </h4>
+            <p className="text-[11px] font-bold text-[var(--muted)]">
+              {selectedCount === 0 ? "Nessun impegno" : selectedCount === 1 ? "1 impegno" : `${selectedCount} impegni`}
+              {doneCount > 0 ? ` · ${doneCount} completat${doneCount === 1 ? "o" : "i"}` : ""}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onPickDay(activeDay)}
+              className="motion-safe inline-flex min-h-9 items-center gap-1 rounded-full bg-[var(--surface-strong)] px-3 text-xs font-black hover:bg-[var(--surface)]"
+            >
+              Apri
+              <Icon name="ChevronRight" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handlers.onCreate(defaultStartFor(activeDay))}
+              aria-label={CALENDAR_VIEW_TEXT.addOn(format(activeDay, "d MMMM", { locale: it }))}
+              className="motion-safe grid h-9 w-9 place-items-center rounded-full bg-[var(--accent)] text-[#10131d]"
+            >
+              <Icon name="Plus" className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {selectedHolidays.length ? (
+          <div className="mb-2 flex flex-wrap gap-1">
+            {selectedHolidays.map((holiday) => (
+              <HolidayChip key={holidayId(holiday)} holiday={holiday} theme={theme} />
+            ))}
+          </div>
+        ) : null}
+
+        {selectedCount === 0 ? (
+          <p className="rounded-[12px] border border-dashed border-[var(--border)] px-3 py-2.5 text-center text-xs font-bold text-[var(--faint)]">
+            Giorno libero. Tocca + per aggiungere un evento o un&apos;attività.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-1.5">
+            {selectedExams.map((exam) => (
+              <ExamChip key={exam.id} exam={exam} subjects={handlers.subjects} onOpen={handlers.onOpenExam} roomy />
+            ))}
+            {selectedTimed.map((item) => (
+              <EventRow key={item.occurrenceKey} item={item} handlers={handlers} listDay={selectedYmd} />
+            ))}
+            {activeBars.map((bar) => (
+              <EventBar key={bar.id} item={bar.item} handlers={handlers} showOrigin className="min-h-9 rounded-[10px] px-2.5 text-xs" />
+            ))}
+            {activeTasks.map((task) => (
+              <TaskChip key={task.id} task={task} handlers={handlers} roomy />
+            ))}
+            {doneCount > 0 ? (
+              <div className="pt-0.5">
+                <button
+                  type="button"
+                  aria-expanded={showDone}
+                  onClick={() => setShowDone((open) => !open)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full px-2 text-xs font-black text-[var(--muted)] hover:text-[var(--text)]"
+                >
+                  <Icon name={showDone ? "ChevronDown" : "ChevronRight"} className="h-3.5 w-3.5" />
+                  {showDone ? "Nascondi completati" : `Mostra completati (${doneCount})`}
+                </button>
+                {showDone ? (
+                  <div className="mt-1 grid grid-cols-1 gap-1.5">
+                    {doneBars.map((bar) => (
+                      <EventBar key={bar.id} item={bar.item} handlers={handlers} showOrigin className="min-h-9 rounded-[10px] px-2.5 text-xs" />
+                    ))}
+                    {doneTasks.map((task) => (
+                      <TaskChip key={task.id} task={task} handlers={handlers} roomy />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

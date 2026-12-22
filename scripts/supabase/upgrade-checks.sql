@@ -50,15 +50,19 @@ select pg_temp.expect('U4 invito con il codice intatto',
 select pg_temp.expect('U4 nessun invito con destinatario porta il codice',
   not exists (select 1 from public.studyos_group_invites where code <> '' and (recipient_user_id is not null or recipient_email is not null)));
 
--- Inviti di condivisione: quello per A legato; quello per un indirizzo senza account resta slegato
--- (e scaduto per l'app); l'accettato e quello via link non cambiano.
-select pg_temp.expect('U5 invito di condivisione per email legato ad A',
-  (select recipient_user_id = :'a' from public.studyos_share_invites where recipient_email = 'a@test.local'));
-select pg_temp.expect('U5 invito per un indirizzo senza account: resta, slegato',
-  (select recipient_user_id is null and status = 'pending' from public.studyos_share_invites where recipient_email = 'nessuno@test.local'));
-select pg_temp.expect('U5 invito accettato e invito via link intatti',
+-- Inviti di condivisione: quello per A legato senza email; quello per un indirizzo senza account resta
+-- slegato, scaduto e senza email; l'accettato (senza email) e quello via link non cambiano.
+select pg_temp.expect('U5 invito di condivisione per email legato ad A e senza indirizzo',
+  (select recipient_user_id = :'a' and recipient_email is null and expires_at > now()
+   from public.studyos_share_invites where token_hash = sha256('tok-a'::bytea)));
+select pg_temp.expect('U5 invito per un indirizzo senza account: resta, slegato, scaduto e senza indirizzo',
+  (select recipient_user_id is null and recipient_email is null and status = 'pending' and expires_at <= now()
+   from public.studyos_share_invites where token_hash = sha256('tok-n'::bytea)));
+select pg_temp.expect('U5 invito accettato e invito via link intatti (senza email)',
   (select count(*) from public.studyos_share_invites
-    where (status = 'accepted' and accepted_by = :'bea') or (recipient_email is null and status = 'pending')) = 2);
+    where recipient_email is null and (
+      (token_hash = sha256('tok-b'::bytea) and status = 'accepted' and accepted_by = :'bea')
+      or (token_hash = sha256('tok-l'::bytea) and status = 'pending' and expires_at > now()))) = 2);
 
 -- Nomi presi dalla parte dell'email prima della @: diventano «Studente»; i nomi veri restano.
 select pg_temp.expect('U6 nomi dei membri', (select string_agg(display_name, ',' order by user_id)
@@ -89,7 +93,7 @@ select pg_temp.expect('U8 nessuna iscrizione push e nessun promemoria creati dal
   (select count(*) from public.studyos_push_subscriptions) = 0 and (select count(*) from public.studyos_push_reminders) = 0);
 
 -- Prove come account autenticati, sui dati di prima.
-select id as a_share_invite from public.studyos_share_invites where recipient_email = 'a@test.local' \gset
+select id as a_share_invite from public.studyos_share_invites where token_hash = sha256('tok-a'::bytea) \gset
 set local role authenticated;
 
 -- A vede e accetta l'invito di gruppo migrato: entra senza email, con il nome mandato dall'app.

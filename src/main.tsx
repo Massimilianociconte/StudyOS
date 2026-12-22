@@ -76,6 +76,17 @@ if ("serviceWorker" in navigator && import.meta.env.PROD) {
     navigator.serviceWorker
       .register(`${import.meta.env.BASE_URL}sw.js`, { updateViaCache: "none" })
       .then((registration) => {
+        const announceWaiting = () => {
+          if (registration.waiting) window.dispatchEvent(new CustomEvent("studyos:sw-update"));
+        };
+        announceWaiting();
+        registration.addEventListener("updatefound", () => {
+          const worker = registration.installing;
+          if (!worker) return;
+          worker.addEventListener("statechange", () => {
+            if (worker.state === "installed" && navigator.serviceWorker.controller) announceWaiting();
+          });
+        });
         registration.update().catch(() => undefined);
       })
       .catch(() => undefined);

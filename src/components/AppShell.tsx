@@ -21,9 +21,11 @@ import { PeopleNotice } from "./PeopleNotice";
 import { requestSettingsSection } from "../lib/settingsJump";
 import { QUICK_ADD_EVENT, type QuickAddRequest } from "../lib/quickAdd";
 import { goToView } from "../hooks/useLinkedUiState";
-import { OPEN_NOTIFICATIONS_EVENT } from "../lib/openLink";
+import { OPEN_NOTIFICATIONS_EVENT, parseOpenTarget, requestAgentRequestsCheck, requestOpenNotifications } from "../lib/openLink";
 import { PushPrompt } from "./PushPrompt";
 import { ActiveFocusClock } from "./ActiveFocusClock";
+import { ViewErrorBoundary } from "./ViewErrorBoundary";
+import { useToday } from "../hooks/useToday";
 import { useUiState } from "../lib/uiState";
 import { useFocusClockIdle } from "../hooks/useFocusClockIdle";
 
@@ -171,6 +173,43 @@ export function AppShell({ children, focusClockAvailable }: PropsWithChildren<{ 
     return () => window.removeEventListener(OPEN_NOTIFICATIONS_EVENT, onOpen);
   }, []);
 
+  // Notifica push toccata mentre una scheda è già aperta (sw.js invia postMessage invece del reload).
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (!data || data.type !== "studyos-open-link" || typeof data.url !== "string") return;
+      try {
+        const parsed = new URL(data.url, window.location.href);
+        if (parsed.origin !== window.location.origin) return;
+        const target = parseOpenTarget(parsed.search);
+        if (!target) return;
+        const navigate = (view: AppView) => useStudyStore.getState().setActiveView(view);
+        if (target === "notifiche") requestOpenNotifications();
+        else if (target === "condivisione") navigate("sharing");
+        else if (target === "gruppi") navigate("groups");
+        else if (target === "calendario") navigate("calendar");
+        else if (target === "agenti") {
+          requestSettingsSection("agenti");
+          navigate("settings");
+          requestAgentRequestsCheck();
+        }
+      } catch {
+        // URL malformato ignorato
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+
+  // Aggiornamento PWA disponibile: banner discreto senza mai forzare skipWaiting() a metà sessione.
+  const [swUpdateReady, setSwUpdateReady] = useState(false);
+  useEffect(() => {
+    const onSwUpdate = () => setSwUpdateReady(true);
+    window.addEventListener("studyos:sw-update", onSwUpdate);
+    return () => window.removeEventListener("studyos:sw-update", onSwUpdate);
+  }, []);
+
   const { activeView, setActiveView, settings, updateAppearance, lockVault, vaultBusy, persistError, retryPersist } = useStudyStore(
     useShallow((state) => ({
       activeView: state.activeView,
@@ -186,6 +225,7 @@ export function AppShell({ children, focusClockAvailable }: PropsWithChildren<{ 
 
   const preferences = useStudyStore(selectPreferences);
   const shareNotice = useSharedStore((state) => state.notice);
+  useToday();
   const todayLabel = format(new Date(), "EEEE d MMMM", { locale: it });
   const displayName = preferences.displayName.trim();
   // La sezione BARB si può nascondere dalle impostazioni (preferenza sincronizzata).
@@ -346,7 +386,9 @@ export function AppShell({ children, focusClockAvailable }: PropsWithChildren<{ 
           <header className="sticky top-0 z-30 mb-5 rounded-[30px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_72%,transparent)] p-2 backdrop-blur-2xl sm:top-3 xl:top-4 xl:mb-8">
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1">
-                <GlobalSearch onJump={(view) => setActiveView(view)} />
+                <ViewErrorBoundary>
+                  <GlobalSearch onJump={(view) => setActiveView(view)} />
+                </ViewErrorBoundary>
               </div>
               <div className="hidden shrink-0 text-right lg:block">
                 <p className="text-xs font-black uppercase text-[var(--faint)]">Oggi</p>
@@ -436,6 +478,24 @@ export function AppShell({ children, focusClockAvailable }: PropsWithChildren<{ 
           <div className="mx-auto max-w-[1380px]">
             <PeopleNotice onOpenProfile={() => openSettings("profilo")} />
           </div>
+
+          {/* Avviso aggiornamento PWA disponibile */}
+          {swUpdateReady ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mx-auto mb-4 flex max-w-[1380px] flex-wrap items-center gap-3 rounded-[22px] border border-[var(--border)] bg-[var(--surface-soft)] p-3 text-sm font-bold"
+            >
+              <Icon name="RefreshCw" className="h-4 w-4 shrink-0 text-[var(--accent-ink)]" />
+              <span className="min-w-0 flex-1">È disponibile una nuova versione di StudyOS.</span>
+              <Button variant="primary" onClick={() => window.location.reload()}>
+                Aggiorna
+              </Button>
+              <Button variant="ghost" onClick={() => setSwUpdateReady(false)}>
+                Dopo
+              </Button>
+            </div>
+          ) : null}
 
           <div className="mx-auto max-w-[1380px]">{children}</div>
 

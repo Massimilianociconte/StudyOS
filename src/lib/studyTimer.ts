@@ -229,6 +229,9 @@ export const isCountdownOver = (timer: TimerState) =>
  */
 export const toggleTimerState = (timer: TimerState, now: number = Date.now(), options: { sessionId?: string } = {}): TimerState => {
   if (isCountdownOver(timer)) return timer;
+  if (timer.kind === "timer" && timer.running && timer.endsAt !== undefined && now >= timer.endsAt) {
+    return countdownEnded(timer, timer.endsAt);
+  }
   if (timer.running) {
     if (timer.kind === "stopwatch") {
       const stretch = timer.runningSince !== undefined ? Math.max(0, (now - timer.runningSince) / 1000) : 0;
@@ -301,7 +304,7 @@ export const advanceTimerState = (timer: TimerState, now: number, durations: Tim
   const minutes = Math.max(1, Math.round(timer.durationSeconds / 60));
   const finishedBlock = compact<FinishedBlock>({
     sessionId: timer.sessionId,
-    start: timer.startedAt ?? end - timer.durationSeconds * 1000,
+    start: Math.min(end, timer.startedAt ?? end - timer.durationSeconds * 1000),
     end,
     actualMinutes: minutes,
     plannedMinutes: minutes,
@@ -391,15 +394,17 @@ export const finishedSession = (timer: TimerState, now: number = Date.now()): Fi
   if (timer.phase !== "focus") return null;
   const elapsed = timerElapsedSeconds(timer, now);
   if (elapsed < 60) return null;
-  const end = timer.running
+  const rawEnd = timer.running
     ? timer.kind !== "stopwatch" && timer.endsAt !== undefined
       ? Math.min(now, timer.endsAt)
       : now
     : (timer.pausedAt ?? now);
+  const end = timer.startedAt !== undefined ? Math.max(timer.startedAt, rawEnd) : rawEnd;
+  const start = Math.min(end, timer.startedAt ?? end - elapsed * 1000);
   const actualMinutes = Math.max(1, Math.round(elapsed / 60));
   return compact<FinishedBlock>({
     sessionId: timer.sessionId,
-    start: timer.startedAt ?? end - elapsed * 1000,
+    start,
     end,
     actualMinutes,
     plannedMinutes: timer.durationSeconds > 0 ? Math.max(1, Math.round(timer.durationSeconds / 60)) : actualMinutes,

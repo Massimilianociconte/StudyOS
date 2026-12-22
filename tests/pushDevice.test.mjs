@@ -118,7 +118,7 @@ test("guardia della sessione: parte sempre; push.ts solo con il permesso (anche 
   emit({ session: { user: { id: "u2" } } });
   await flush();
   assert.deepEqual(calls[1], ["sync", { private: true }], "titolo nascosto con la password dell'app");
-  assert.deepEqual(accounts, ["u1", "u2"], "uscito: lo scrive dropPushOfEndedSession, non la guardia");
+  assert.deepEqual(accounts, ["u1", null, "u2"], "la guardia azzera sempre l'account quando la sessione finisce");
   // Permesso tolto ma stato rimasto: si segue lo stesso (l'iscrizione va comunque annullata).
   withPermission(t, "denied");
   hasState = true;

@@ -8,6 +8,7 @@ import { overrideDeviceTimeZone } from "../lib/tz";
 
 const NativeDate = Date;
 const QUARTER_HOUR = 15 * 60_000;
+const MAX_ZONE_CACHE = 64;
 const formatters = new Map<string, Intl.DateTimeFormat>();
 /** Per fuso: offset per quarto d'ora (chiave numerica) e l'ultimo usato, che è quasi sempre quello giusto. */
 type OffsetCache = { quarter: number; value: number; byQuarter: Map<number, number> };
@@ -15,20 +16,24 @@ const caches = new Map<string, OffsetCache>();
 
 const formatterFor = (timeZone: string) => {
   let formatter = formatters.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "numeric",
-      day: "numeric",
-      hour: "numeric",
-      minute: "numeric",
-      second: "numeric",
-      era: "short"
-    });
+  if (formatter) {
+    formatters.delete(timeZone);
     formatters.set(timeZone, formatter);
+    return formatter;
   }
+  formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+    era: "short"
+  });
+  if (formatters.size >= MAX_ZONE_CACHE) formatters.delete(formatters.keys().next().value as string);
+  formatters.set(timeZone, formatter);
   return formatter;
 };
 
@@ -58,10 +63,14 @@ const exactOffset = (timeZone: string, time: number) => {
 
 const cacheFor = (timeZone: string) => {
   let cache = caches.get(timeZone);
-  if (!cache) {
-    cache = { quarter: NaN, value: 0, byQuarter: new Map() };
+  if (cache) {
+    caches.delete(timeZone);
     caches.set(timeZone, cache);
+    return cache;
   }
+  cache = { quarter: NaN, value: 0, byQuarter: new Map() };
+  if (caches.size >= MAX_ZONE_CACHE) caches.delete(caches.keys().next().value as string);
+  caches.set(timeZone, cache);
   return cache;
 };
 
@@ -146,7 +155,8 @@ export const createZonedDate = (timeZone: string): DateConstructor => {
 
     private setWall(change: (wall: Date) => void) {
       const time = this.getTime();
-      const wall = new NativeDate(Number.isNaN(time) ? 0 : time + offset(time) * 60_000);
+      if (Number.isNaN(time)) return NaN;
+      const wall = new NativeDate(time + offset(time) * 60_000);
       change(wall);
       return this.setTime(fromWall(wall.getTime()));
     }
@@ -185,7 +195,7 @@ const zonedClass = (timeZone: string) => {
   let Zoned = classes.get(timeZone);
   if (!Zoned) {
     Zoned = createZonedDate(timeZone);
-    if (classes.size >= 64) classes.clear();
+    if (classes.size >= MAX_ZONE_CACHE) classes.delete(classes.keys().next().value as string);
     classes.set(timeZone, Zoned);
   }
   return Zoned;

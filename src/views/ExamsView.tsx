@@ -3,6 +3,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { createPortal } from "react-dom";
 import { format, isBefore, parseISO, startOfDay } from "date-fns";
 import { it } from "date-fns/locale";
+import { useShallow } from "zustand/react/shallow";
 import type { Exam } from "../types";
 import { selectPreferences, useStudyStore } from "../store/useStudyStore";
 import { selectableSubjects, studyDaysUntil, subjectColor, subjectName } from "../lib/selectors";
@@ -169,7 +170,20 @@ function PersonalExamsView({
   newFor?: string | null;
   onNewForUsed?: () => void;
 }) {
-  const { exams, subjects, tasks, sessions, topics, addExam, updateExam, deleteExam, addTopics, setActiveView } = useStudyStore();
+  const { exams, subjects, tasks, sessions, topics, addExam, updateExam, deleteExam, addTopics, setActiveView } = useStudyStore(
+    useShallow((state) => ({
+      exams: state.exams,
+      subjects: state.subjects,
+      tasks: state.tasks,
+      sessions: state.sessions,
+      topics: state.topics,
+      addExam: state.addExam,
+      updateExam: state.updateExam,
+      deleteExam: state.deleteExam,
+      addTopics: state.addTopics,
+      setActiveView: state.setActiveView
+    }))
+  );
   const showBarb = useStudyStore((state) => selectPreferences(state).showBarb);
   const [draft, setDraft] = useState<ExamDraft>(() => emptyDraft(selectableSubjects(subjects)[0]?.id ?? ""));
   // Il modulo com'era all'apertura: Esc, ✕ o tocco fuori con dati cambiati chiedono «Scartare le modifiche?».

@@ -6,6 +6,7 @@ import { cloudConfigured } from "../lib/cloudSyncState";
 import { useUiState } from "../lib/uiState";
 import { pushLabels } from "../lib/labels";
 import { pushPrivateOf } from "../lib/pushLocal";
+import { notifyPushChanged } from "../lib/pushDevice";
 import { Button } from "./ui";
 import { Icon } from "./Icon";
 
@@ -57,8 +58,9 @@ export function PushPrompt() {
       // Il modulo è già caricato: il permesso parte dentro il gesto del tocco.
       const ok = await module.enablePush({ private: pushPrivateOf(useStudyStore.getState().settings) });
       setSeen(true);
-      if (!ok) setFailed(true);
+      if (!ok && module.pushSupport() !== "denied") setFailed(true);
     } finally {
+      notifyPushChanged();
       setBusy(false);
     }
   };

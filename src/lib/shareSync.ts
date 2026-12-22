@@ -246,20 +246,63 @@ const forgetCursors = async (me: string, owners: ReadonlySet<string>) => {
 
 // ——— Pull ———
 
+const pullAllShares = async (gen: number) => {
+  const server = client();
+  const out: Record<string, unknown>[] = [];
+  let lastId = "";
+  for (;;) {
+    let query = server.from("studyos_shares").select(SHARE_COLUMNS).order("id", { ascending: true }).limit(ID_PAGE_SIZE);
+    if (lastId) query = query.gt("id", lastId);
+    const { data, error } = await query;
+    still(gen);
+    fail(error);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    out.push(...rows);
+    if (rows.length < ID_PAGE_SIZE) break;
+    const nextId = String(rows[rows.length - 1]?.id ?? "");
+    if (!nextId || nextId === lastId) break;
+    lastId = nextId;
+  }
+  return out;
+};
+
+const pullAllInvites = async (gen: number) => {
+  const server = client();
+  const out: Record<string, unknown>[] = [];
+  let lastId = "";
+  for (;;) {
+    let query = server.from("studyos_share_invites").select(INVITE_COLUMNS).order("id", { ascending: true }).limit(100);
+    if (lastId) query = query.gt("id", lastId);
+    const { data, error } = await query;
+    still(gen);
+    fail(error);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    out.push(...rows);
+    if (rows.length < 100) break;
+    const nextId = String(rows[rows.length - 1]?.id ?? "");
+    if (!nextId || nextId === lastId) break;
+    lastId = nextId;
+  }
+  return out;
+};
+
 const pullShares = async (me: string, gen: number) => {
   const server = client();
-  const [shares, invites, labels] = await Promise.all([
-    server.from("studyos_shares").select(SHARE_COLUMNS).order("created_at", { ascending: true }).limit(1000),
-    server.from("studyos_share_invites").select(INVITE_COLUMNS).order("created_at", { ascending: false }).limit(100),
+  const [shareRows, inviteRows, labels] = await Promise.all([
+    pullAllShares(gen),
+    pullAllInvites(gen),
     server.rpc("shared_subject_labels")
   ]);
   still(gen);
-  fail(shares.error);
-  fail(invites.error);
   fail(labels.error);
-  const grants = (shares.data ?? []).map((row) => grantFromRow(row)).filter((grant): grant is ShareGrant => grant !== null);
+  const grants = shareRows
+    .map((row) => grantFromRow(row))
+    .filter((grant): grant is ShareGrant => grant !== null)
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const received = grants.filter((grant) => grant.ownerId !== me);
-  const inviteList = (invites.data ?? []).map((row) => inviteFromRow(row));
+  const inviteList = inviteRows
+    .map((row) => inviteFromRow(row))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   await useSharedStore.getState().setShares(grants.filter((grant) => grant.ownerId === me), received, inviteList);
   still(gen);
   useSharedStore.getState().setLabels(
@@ -316,19 +359,26 @@ const pullRows = async (ownerId: string, types: string[], since: string | null, 
 /** Id ancora visibili (`${tipo}:${id}`): la riconciliazione toglie revoche, filtri cambiati, materie escluse, voti registrati. */
 const visibleKeys = async (ownerId: string, types: string[], gen: number) => {
   const visible = new Set<string>();
-  for (let offset = 0; ; offset += ID_PAGE_SIZE) {
-    const { data, error } = await client()
+  let lastId = "";
+  for (;;) {
+    let query = client()
       .from("studyos_items")
-      .select("entity_type, entity_id")
+      .select("id, entity_type, entity_id")
       .eq("user_id", ownerId)
       .in("entity_type", types)
       .eq("deleted", false)
       .order("id", { ascending: true })
-      .range(offset, offset + ID_PAGE_SIZE - 1);
+      .limit(ID_PAGE_SIZE);
+    if (lastId) query = query.gt("id", lastId);
+    const { data, error } = await query;
     still(gen);
     fail(error);
-    for (const row of data ?? []) visible.add(`${row.entity_type}:${row.entity_id}`);
-    if (!data || data.length < ID_PAGE_SIZE) break;
+    const rows = (data ?? []) as Array<{ id: string; entity_type: string; entity_id: string }>;
+    for (const row of rows) visible.add(`${row.entity_type}:${row.entity_id}`);
+    if (rows.length < ID_PAGE_SIZE) break;
+    const nextId = String(rows[rows.length - 1]?.id ?? "");
+    if (!nextId || nextId === lastId) break;
+    lastId = nextId;
   }
   return visible;
 };

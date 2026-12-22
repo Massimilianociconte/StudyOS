@@ -17,6 +17,7 @@ import {
 
 export const GCAL_STORAGE_KEY = "studyos-gcal-v1";
 export const GCAL_PENDING_OAUTH_KEY = "studyos-gcal-pending";
+export const GCAL_CHANGED_EVENT = "studyos:gcal-changed";
 const GCAL_PKCE_KEY = "studyos-gcal-pkce";
 const GCAL_SCOPE =
   "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/tasks.readonly";
@@ -31,6 +32,7 @@ export interface GoogleCalendarState {
   enabled: boolean;
   autoSync: boolean;
   syncTasks: boolean;
+  accountId?: string;
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
@@ -57,6 +59,17 @@ const listeners = new Set<Listener>();
 let syncing = false;
 let syncPromise: Promise<GoogleSyncResult> | null = null;
 let lastAutoSyncAttempt = 0;
+let sessionGen = 0;
+let activeAbort: AbortController | null = null;
+
+const emitChanged = () => {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new Event(GCAL_CHANGED_EVENT));
+  } catch {
+    // ignore
+  }
+};
 
 const notify = () => {
   for (const listener of listeners) listener();
@@ -93,6 +106,7 @@ export const readGoogleCalendarState = (): GoogleCalendarState | null => {
       enabled: true,
       autoSync: parsed.autoSync !== false,
       syncTasks: parsed.syncTasks !== false,
+      accountId: typeof parsed.accountId === "string" && parsed.accountId ? parsed.accountId : undefined,
       accessToken: typeof parsed.accessToken === "string" ? parsed.accessToken : "",
       refreshToken: typeof parsed.refreshToken === "string" ? parsed.refreshToken : "",
       expiresAt: typeof parsed.expiresAt === "number" ? parsed.expiresAt : 0,
@@ -215,13 +229,18 @@ async function exchangeCode(code: string, pkce: PendingPkce): Promise<GoogleCale
 
   const prev = readGoogleCalendarState();
   const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : 3600;
-  const refreshToken = typeof payload.refresh_token === "string" && payload.refresh_token
-    ? payload.refresh_token
-    : prev?.refreshToken ?? "";
-
   const accessToken = payload.access_token;
   const calendars = await fetchCalendarList(accessToken);
-  const defaultSelected = prev?.selectedCalendarIds.length
+  const accountId = calendars.find((c) => c.primary)?.id ?? calendars[0]?.id;
+  const sameAccount = Boolean(prev?.accountId && accountId && prev.accountId === accountId);
+
+  const refreshToken = typeof payload.refresh_token === "string" && payload.refresh_token
+    ? payload.refresh_token
+    : sameAccount
+      ? prev?.refreshToken ?? ""
+      : "";
+
+  const defaultSelected = sameAccount && prev?.selectedCalendarIds.length
     ? prev.selectedCalendarIds.filter((id) => calendars.some((c) => c.id === id))
     : calendars.filter((c) => c.primary).map((c) => c.id);
   const selectedCalendarIds = defaultSelected.length
@@ -232,20 +251,22 @@ async function exchangeCode(code: string, pkce: PendingPkce): Promise<GoogleCale
     enabled: true,
     autoSync: prev?.autoSync ?? true,
     syncTasks: prev?.syncTasks ?? true,
+    accountId,
     accessToken,
     refreshToken,
     expiresAt: Date.now() + expiresIn * 1000,
     calendars,
     selectedCalendarIds,
-    taskLists: prev?.taskLists ?? [],
-    syncTokens: prev?.syncTokens ?? {},
+    taskLists: sameAccount ? prev?.taskLists ?? [] : [],
+    syncTokens: sameAccount ? prev?.syncTokens ?? {} : {},
     defaultCategory: prev?.defaultCategory ?? "personal",
-    lastSyncAt: prev?.lastSyncAt,
+    lastSyncAt: sameAccount ? prev?.lastSyncAt : undefined,
     lastError: undefined,
     needsReconnect: false,
     tasksScopeMissing: false
   };
   writeGoogleCalendarState(nextState);
+  emitChanged();
   return nextState;
 }
 
@@ -340,20 +361,34 @@ export async function completePendingGoogleOAuth(): Promise<GoogleSyncResult | n
   window.localStorage.removeItem(GCAL_PENDING_OAUTH_KEY);
   const pkce = readPkce();
   clearPkce();
-  if (!pkce) return null;
+
+  const fail = (message: string): never => {
+    const existing = readGoogleCalendarState();
+    if (existing) {
+      writeGoogleCalendarState({ ...existing, lastError: message });
+    }
+    throw new Error(message);
+  };
+
+  if (!pkce) fail("Richiesta OAuth Google scaduta o non valida. Riprova.");
 
   let payload: { code?: string; state?: string; error?: string } | null = null;
   try {
     payload = JSON.parse(raw);
   } catch {
-    return null;
+    fail("Risposta OAuth Google non leggibile. Riprova.");
   }
-  if (!payload || payload.error || !payload.code || payload.state !== pkce.state) return null;
-  await exchangeCode(payload.code, pkce);
+  if (payload?.error) {
+    fail(payload.error === "access_denied" ? "Autorizzazione Google annullata." : `Errore Google: ${payload.error}`);
+  }
+  if (!payload || !payload.code || payload.state !== pkce!.state) {
+    fail("Risposta OAuth Google non valida. Riprova.");
+  }
+  await exchangeCode(payload!.code!, pkce!);
   return syncGoogleCalendarNow();
 }
 
-async function ensureFreshAccessToken(current: GoogleCalendarState): Promise<GoogleCalendarState> {
+async function ensureFreshAccessToken(current: GoogleCalendarState, signal?: AbortSignal): Promise<GoogleCalendarState> {
   if (current.accessToken && Date.now() < current.expiresAt - TOKEN_REFRESH_MARGIN_MS) {
     return current;
   }
@@ -372,7 +407,8 @@ async function ensureFreshAccessToken(current: GoogleCalendarState): Promise<Goo
   const response = await fetch(`${proxy}/gcal/refresh`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ refresh_token: current.refreshToken })
+    body: JSON.stringify({ refresh_token: current.refreshToken }),
+    signal
   });
   const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok || typeof payload.access_token !== "string") {
@@ -403,9 +439,10 @@ async function ensureFreshAccessToken(current: GoogleCalendarState): Promise<Goo
   return refreshed;
 }
 
-async function fetchCalendarList(accessToken: string): Promise<GoogleCalendarInfo[]> {
+async function fetchCalendarList(accessToken: string, signal?: AbortSignal): Promise<GoogleCalendarInfo[]> {
   const response = await fetch(`${GCAL_API_BASE}/users/me/calendarList?minAccessRole=reader&maxResults=100`, {
-    headers: { authorization: `Bearer ${accessToken}` }
+    headers: { authorization: `Bearer ${accessToken}` },
+    signal
   });
   if (!response.ok) {
     throw new Error(`Impossibile leggere i calendari Google (${response.status}).`);
@@ -431,14 +468,16 @@ async function fetchCalendarList(accessToken: string): Promise<GoogleCalendarInf
 async function fetchCalendarEvents(
   accessToken: string,
   calendarId: string,
-  syncToken?: string
-): Promise<{ items: GoogleEventItem[]; nextSyncToken?: string; fullSync: boolean }> {
+  syncToken?: string,
+  options: { signal?: AbortSignal; is410Fallback?: boolean } = {}
+): Promise<{ items: GoogleEventItem[]; nextSyncToken?: string; fullSync: boolean; truncated: boolean; pruneAfter?: string }> {
   const allItems: GoogleEventItem[] = [];
   let pageToken: string | undefined;
   let nextSyncToken: string | undefined;
   const fullSync = !syncToken;
 
-  const timeMin = new Date(Date.now() - INITIAL_HISTORY_DAYS * 86_400_000).toISOString();
+  const useTimeMin = fullSync && !options.is410Fallback;
+  const timeMin = useTimeMin ? new Date(Date.now() - INITIAL_HISTORY_DAYS * 86_400_000).toISOString() : undefined;
 
   for (let page = 0; page < 20; page += 1) {
     const url = new URL(`${GCAL_API_BASE}/calendars/${encodeURIComponent(calendarId)}/events`);
@@ -448,18 +487,19 @@ async function fetchCalendarEvents(
       url.searchParams.set("syncToken", syncToken);
       url.searchParams.set("showDeleted", "true");
     } else {
-      url.searchParams.set("timeMin", timeMin);
+      if (timeMin) url.searchParams.set("timeMin", timeMin);
       url.searchParams.set("showDeleted", "false");
     }
     if (pageToken) url.searchParams.set("pageToken", pageToken);
 
     const response = await fetch(url.toString(), {
-      headers: { authorization: `Bearer ${accessToken}` }
+      headers: { authorization: `Bearer ${accessToken}` },
+      signal: options.signal
     });
 
     if (response.status === 410 && syncToken) {
-      // Token incrementale scaduto: riparte con una sincronizzazione completa.
-      return fetchCalendarEvents(accessToken, calendarId, undefined);
+      // Token incrementale scaduto: riparte con una sincronizzazione completa senza timeMin (preserva lo storico importato).
+      return fetchCalendarEvents(accessToken, calendarId, undefined, { signal: options.signal, is410Fallback: true });
     }
     if (!response.ok) {
       throw new Error(`Errore lettura eventi Google (${response.status}).`);
@@ -478,11 +518,12 @@ async function fetchCalendarEvents(
     if (!pageToken) break;
   }
 
-  return { items: allItems, nextSyncToken, fullSync };
+  return { items: allItems, nextSyncToken, fullSync, truncated: Boolean(pageToken), pruneAfter: timeMin };
 }
 
 async function fetchTaskLists(
-  accessToken: string
+  accessToken: string,
+  signal?: AbortSignal
 ): Promise<{ lists: GoogleTaskListInfo[]; scopeMissing: boolean }> {
   const lists: GoogleTaskListInfo[] = [];
   let pageToken: string | undefined;
@@ -491,7 +532,8 @@ async function fetchTaskLists(
     url.searchParams.set("maxResults", "100");
     if (pageToken) url.searchParams.set("pageToken", pageToken);
     const response = await fetch(url.toString(), {
-      headers: { authorization: `Bearer ${accessToken}` }
+      headers: { authorization: `Bearer ${accessToken}` },
+      signal
     });
     if (response.status === 403) {
       return { lists: [], scopeMissing: true };
@@ -514,18 +556,25 @@ async function fetchTaskLists(
   return { lists, scopeMissing: false };
 }
 
-async function fetchTasksInList(accessToken: string, listId: string): Promise<GoogleTaskItem[]> {
+async function fetchTasksInList(
+  accessToken: string,
+  listId: string,
+  signal?: AbortSignal
+): Promise<{ items: GoogleTaskItem[]; truncated: boolean }> {
   const allItems: GoogleTaskItem[] = [];
   let pageToken: string | undefined;
+  const completedMin = new Date(Date.now() - INITIAL_HISTORY_DAYS * 86_400_000).toISOString();
   for (let page = 0; page < 10; page += 1) {
     const url = new URL(`${GTASKS_API_BASE}/lists/${encodeURIComponent(listId)}/tasks`);
     url.searchParams.set("maxResults", "100");
     url.searchParams.set("showCompleted", "true");
-    url.searchParams.set("showHidden", "false");
+    url.searchParams.set("showHidden", "true");
     url.searchParams.set("showDeleted", "false");
+    url.searchParams.set("completedMin", completedMin);
     if (pageToken) url.searchParams.set("pageToken", pageToken);
     const response = await fetch(url.toString(), {
-      headers: { authorization: `Bearer ${accessToken}` }
+      headers: { authorization: `Bearer ${accessToken}` },
+      signal
     });
     if (!response.ok) {
       throw new Error(`Errore lettura Google Tasks (${response.status}).`);
@@ -540,7 +589,7 @@ async function fetchTasksInList(accessToken: string, listId: string): Promise<Go
     pageToken = data.nextPageToken;
     if (!pageToken) break;
   }
-  return allItems;
+  return { items: allItems, truncated: Boolean(pageToken) };
 }
 
 /** Esegue subito la sincronizzazione incrementale (o completa) dei calendari Google selezionati. */
@@ -556,31 +605,40 @@ export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
       throw new Error("Sei offline: la sincronizzazione riprenderà appena torna la rete.");
     }
 
+    const myGen = sessionGen;
+    const controller = new AbortController();
+    activeAbort = controller;
+    const isStale = () => myGen !== sessionGen || controller.signal.aborted;
+
     syncing = true;
     notify();
 
     try {
-      let state = await ensureFreshAccessToken(initial);
+      let state = await ensureFreshAccessToken(initial, controller.signal);
+      if (isStale()) return { added: 0, updated: 0, deleted: 0, syncedAt: new Date().toISOString() };
 
       // Aggiorna l'elenco calendari (nomi, colori, nuovi calendari).
       try {
-        const calendars = await fetchCalendarList(state.accessToken);
+        const calendars = await fetchCalendarList(state.accessToken, controller.signal);
         if (calendars.length) {
           state = { ...state, calendars };
         }
       } catch {
         // Non bloccare la sync degli eventi se calendarList fallisce temporaneamente.
       }
+      if (isStale()) return { added: 0, updated: 0, deleted: 0, syncedAt: new Date().toISOString() };
 
-      const nextSyncTokens = { ...state.syncTokens };
+      const updatedSyncTokens: Record<string, string> = {};
       let totalAdded = 0;
       let totalUpdated = 0;
       let totalDeleted = 0;
       const now = new Date().toISOString();
 
       for (const calendarId of state.selectedCalendarIds) {
+        if (isStale()) break;
         const info = state.calendars.find((c) => c.id === calendarId);
-        const fetched = await fetchCalendarEvents(state.accessToken, calendarId, nextSyncTokens[calendarId]);
+        const fetched = await fetchCalendarEvents(state.accessToken, calendarId, state.syncTokens[calendarId], { signal: controller.signal });
+        if (isStale()) break;
         const currentEvents = useStudyStore.getState().events;
         const plan = planGoogleSync({
           existingEvents: currentEvents,
@@ -589,28 +647,31 @@ export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
           calendarTimeZone: info?.timeZone,
           defaultCategory: state.defaultCategory,
           items: fetched.items,
-          fullSync: fetched.fullSync,
+          fullSync: fetched.fullSync && !fetched.truncated,
+          pruneAfter: fetched.pruneAfter,
           now,
           newId: () => createId("event")
         });
 
         if (plan.puts.length || plan.deletes.length) {
+          if (isStale()) break;
           await useStudyStore.getState().applyGoogleCalendarSync(plan);
         }
         totalAdded += plan.added;
         totalUpdated += plan.updated;
         totalDeleted += plan.deleted;
 
-        if (fetched.nextSyncToken) {
-          nextSyncTokens[calendarId] = fetched.nextSyncToken;
+        if (fetched.nextSyncToken && !fetched.truncated) {
+          updatedSyncTokens[calendarId] = fetched.nextSyncToken;
         }
       }
 
       let nextTaskLists = state.taskLists;
       let tasksScopeMissing = false;
 
-      if (state.syncTasks) {
-        const fetchedLists = await fetchTaskLists(state.accessToken);
+      if (state.syncTasks && !isStale()) {
+        const fetchedLists = await fetchTaskLists(state.accessToken, controller.signal);
+        if (isStale()) return { added: totalAdded, updated: totalUpdated, deleted: totalDeleted, syncedAt: new Date().toISOString() };
         if (fetchedLists.scopeMissing) {
           tasksScopeMissing = true;
         } else {
@@ -619,7 +680,9 @@ export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
           const primaryZone = state.calendars.find((c) => c.primary)?.timeZone;
 
           for (const list of nextTaskLists) {
-            const items = await fetchTasksInList(state.accessToken, list.id);
+            if (isStale()) break;
+            const fetchedTasks = await fetchTasksInList(state.accessToken, list.id, controller.signal);
+            if (isStale()) break;
             const currentEvents = useStudyStore.getState().events;
             const plan = planGoogleTasksSync({
               existingEvents: currentEvents,
@@ -627,11 +690,13 @@ export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
               listTitle: list.title,
               defaultCategory: state.defaultCategory,
               timeZone: primaryZone,
-              items,
+              items: fetchedTasks.items,
+              truncated: fetchedTasks.truncated,
               now,
               newId: () => createId("event")
             });
             if (plan.puts.length || plan.deletes.length) {
+              if (isStale()) break;
               await useStudyStore.getState().applyGoogleCalendarSync(plan);
             }
             totalAdded += plan.added;
@@ -639,37 +704,57 @@ export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
             totalDeleted += plan.deleted;
           }
 
-          // Rimuove eventuali eventi di liste Google Tasks eliminate su Google.
-          const orphaned = useStudyStore
-            .getState()
-            .events.filter((event) => {
-              if (!isGtaskEvent(event) || !event.sourceUid) return false;
-              for (const prefix of activePrefixes) {
-                if (event.sourceUid.startsWith(prefix)) return false;
-              }
-              return true;
-            })
-            .map((event) => event.id);
-          if (orphaned.length) {
-            await useStudyStore.getState().applyGoogleCalendarSync({ puts: [], deletes: orphaned });
-            totalDeleted += orphaned.length;
+          if (!isStale()) {
+            // Rimuove eventuali eventi di liste Google Tasks eliminate su Google.
+            const orphaned = useStudyStore
+              .getState()
+              .events.filter((event) => {
+                if (!isGtaskEvent(event) || !event.sourceUid) return false;
+                for (const prefix of activePrefixes) {
+                  if (event.sourceUid.startsWith(prefix)) return false;
+                }
+                return true;
+              })
+              .map((event) => event.id);
+            if (orphaned.length) {
+              await useStudyStore.getState().applyGoogleCalendarSync({ puts: [], deletes: orphaned });
+              totalDeleted += orphaned.length;
+            }
           }
         }
       }
 
       const syncedAt = new Date().toISOString();
-      writeGoogleCalendarState({
-        ...state,
-        taskLists: nextTaskLists,
-        syncTokens: nextSyncTokens,
-        lastSyncAt: syncedAt,
-        lastError: undefined,
-        needsReconnect: false,
-        tasksScopeMissing
-      });
+      if (!isStale()) {
+        const latest = readGoogleCalendarState();
+        if (latest && latest.enabled) {
+          const mergedTokens = { ...latest.syncTokens };
+          for (const [calId, token] of Object.entries(updatedSyncTokens)) {
+            if (latest.selectedCalendarIds.includes(calId)) mergedTokens[calId] = token;
+          }
+          const keepNewToken = state.expiresAt >= latest.expiresAt;
+          writeGoogleCalendarState({
+            ...latest,
+            accountId: latest.accountId ?? state.calendars.find((c) => c.primary)?.id ?? state.calendars[0]?.id,
+            accessToken: keepNewToken ? state.accessToken : latest.accessToken,
+            refreshToken: keepNewToken ? state.refreshToken : latest.refreshToken,
+            expiresAt: keepNewToken ? state.expiresAt : latest.expiresAt,
+            calendars: state.calendars,
+            taskLists: latest.syncTasks ? nextTaskLists : latest.taskLists,
+            syncTokens: mergedTokens,
+            lastSyncAt: syncedAt,
+            lastError: undefined,
+            needsReconnect: false,
+            tasksScopeMissing
+          });
+        }
+      }
 
       return { added: totalAdded, updated: totalUpdated, deleted: totalDeleted, syncedAt };
     } catch (error) {
+      if (isStale()) {
+        return { added: 0, updated: 0, deleted: 0, syncedAt: new Date().toISOString() };
+      }
       const latest = readGoogleCalendarState();
       if (latest) {
         writeGoogleCalendarState({
@@ -679,6 +764,7 @@ export async function syncGoogleCalendarNow(): Promise<GoogleSyncResult> {
       }
       throw error;
     } finally {
+      if (activeAbort === controller) activeAbort = null;
       syncing = false;
       syncPromise = null;
       notify();
@@ -705,9 +791,7 @@ export async function updateGoogleCalendarPreferences(patch: {
 
   // Se l'utente deseleziona un calendario Google o spegne Google Tasks, rimuoviamo i relativi eventi.
   const toDelete: string[] = [];
-  const nextTokens = { ...current.syncTokens };
   if (removedCalendars.length) {
-    for (const calId of removedCalendars) delete nextTokens[calId];
     for (const event of useStudyStore.getState().events) {
       if (event.sourceUid && removedCalendars.some((calId) => event.sourceUid!.startsWith(`gcal:${encodeURIComponent(calId)}:`))) {
         toDelete.push(event.id);
@@ -724,13 +808,19 @@ export async function updateGoogleCalendarPreferences(patch: {
     await useStudyStore.getState().applyGoogleCalendarSync({ puts: [], deletes: [...new Set(toDelete)] });
   }
 
+  const latest = readGoogleCalendarState();
+  if (!latest) return;
+  const mergedTokens = { ...latest.syncTokens };
+  for (const calId of removedCalendars) delete mergedTokens[calId];
+
   writeGoogleCalendarState({
-    ...current,
+    ...latest,
     ...patch,
     selectedCalendarIds: nextSelected,
-    syncTokens: nextTokens,
-    tasksScopeMissing: turningTasksOff ? false : current.tasksScopeMissing
+    syncTokens: mergedTokens,
+    tasksScopeMissing: turningTasksOff ? false : latest.tasksScopeMissing
   });
+  emitChanged();
 
   // Se sono stati aggiunti nuovi calendari o riattivati i Google Tasks, sincronizziamo subito.
   const addedCalendars = nextSelected.filter((id) => !current.selectedCalendarIds.includes(id));
@@ -740,6 +830,10 @@ export async function updateGoogleCalendarPreferences(patch: {
 }
 
 export async function disconnectGoogleCalendar(options: { removeImported?: boolean } = {}): Promise<void> {
+  sessionGen += 1;
+  activeAbort?.abort();
+  activeAbort = null;
+
   const current = readGoogleCalendarState();
   const proxy = googleProxyOrigin();
   const token = current?.refreshToken || current?.accessToken;
@@ -763,6 +857,7 @@ export async function disconnectGoogleCalendar(options: { removeImported?: boole
   }
 
   clearGoogleCalendarLocalStorage();
+  emitChanged();
 }
 
 /**

@@ -270,6 +270,7 @@ export const enablePush = async ({ private: hidden = false }: { private?: boolea
 export const disablePush = async (): Promise<void> => {
   const state = readState();
   clearState();
+  await writePushAccount(null).catch(() => undefined);
   try {
     if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
     const registration = await navigator.serviceWorker.getRegistration();

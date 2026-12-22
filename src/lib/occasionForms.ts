@@ -157,9 +157,30 @@ const dayChanges = (event: Pick<CalendarEvent, "start" | "end" | "timeZone">, fi
  * `from` sostituito da `to` solo dove è una parola intera: "Al" → "Bo" non cambia "Alberto" né "Alì".
  * Lettere, cifre e accenti attaccati non fanno da confine; `to` resta com'è scritto (anche con "$").
  */
+const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
+const charBefore = (text: string, index: number) => {
+  if (index <= 0) return "";
+  const low = text.charCodeAt(index - 1);
+  if (index >= 2 && low >= 0xdc00 && low <= 0xdfff) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1];
+};
+const charAt = (text: string, index: number) => {
+  if (index >= text.length) return "";
+  const code = text.codePointAt(index);
+  return code === undefined ? "" : String.fromCodePoint(code);
+};
 const replaceWord = (text: string, from: string, to: string) => {
+  if (!from) return text;
   const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return text.replace(new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])${escaped}(?![\\p{L}\\p{N}\\p{M}])`, "gu"), () => to);
+  return text.replace(new RegExp(escaped, "gu"), (match, offset: number, whole: string) => {
+    const before = charBefore(whole, offset);
+    const after = charAt(whole, offset + match.length);
+    if ((before && WORD_CHAR.test(before)) || (after && WORD_CHAR.test(after))) return match;
+    return to;
+  });
 };
 
 /**

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Goal } from "../types";
 import { useStudyStore } from "../store/useStudyStore";
 import { GOAL_CATEGORY_LABEL, GOAL_STATUS_LABEL } from "../lib/labels";
@@ -42,7 +43,17 @@ export function GoalsView() {
   // Obiettivo aperto: scritto anche da altre schermate (ricerca, Home), pure con Obiettivi già aperta.
   const [openId, setOpenId] = useLinkedUiState<string | null>("goals.open", null, { validate: isNullableString });
   const [showClosed, setShowClosed] = useUiState("goals.showClosed", false);
-  const { goals, loading, locked, addGoal, updateGoal, deleteGoal, restoreEntities } = useStudyStore();
+  const { goals, loading, locked, addGoal, updateGoal, deleteGoal, restoreEntities } = useStudyStore(
+    useShallow((state) => ({
+      goals: state.goals,
+      loading: state.loading,
+      locked: state.locked,
+      addGoal: state.addGoal,
+      updateGoal: state.updateGoal,
+      deleteGoal: state.deleteGoal,
+      restoreEntities: state.restoreEntities
+    }))
+  );
   const active = goals.filter((goal) => goal.status === "active" || goal.status === "paused");
   const closed = goals.filter((goal) => goal.status === "done" || goal.status === "archived");
   const open = goals.find((goal) => goal.id === openId) ?? null;

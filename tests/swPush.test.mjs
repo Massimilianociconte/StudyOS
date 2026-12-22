@@ -6,8 +6,8 @@ import vm from "node:vm";
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 const SCOPE = "https://massimilianociconte.github.io/StudyOS/";
 
-const makeClient = (url, { focused = false, navigateFails = false } = {}) => {
-  const calls = { focus: 0, navigated: [] };
+const makeClient = (url, { focused = false, postMessageFails = false } = {}) => {
+  const calls = { focus: 0, messages: [] };
   return {
     url,
     focused,
@@ -15,9 +15,9 @@ const makeClient = (url, { focused = false, navigateFails = false } = {}) => {
     focus: async () => {
       calls.focus += 1;
     },
-    navigate: async (target) => {
-      if (navigateFails) throw new Error("scheda non controllata");
-      calls.navigated.push(target);
+    postMessage: (message) => {
+      if (postMessageFails) throw new Error("scheda non raggiungibile");
+      calls.messages.push(message);
     }
   };
 };
@@ -138,14 +138,14 @@ test("push: campi mancanti o troppo lunghi", async () => {
   assert.deepEqual({ ...options.data }, { url: "./" });
 });
 
-test("click: porta in primo piano la scheda aperta e la fa navigare", async () => {
+test("click: porta in primo piano la scheda aperta e le invia il link via postMessage", async () => {
   const client = makeClient(`${SCOPE}?x=1`);
   const worker = loadWorker([makeClient("https://altro.example/"), client]);
   const { state, event } = clickOn("?apri=notifiche");
   await fire(worker, "notificationclick", event);
   assert.equal(state.closed, 1);
   assert.equal(client.calls.focus, 1);
-  assert.deepEqual(client.calls.navigated, [`${SCOPE}?apri=notifiche`]);
+  assert.deepEqual(client.calls.messages.map((m) => ({ ...m })), [{ type: "studyos-open-link", url: `${SCOPE}?apri=notifiche` }]);
   assert.deepEqual(worker.opened, []);
 });
 
@@ -162,8 +162,8 @@ test("click: preferisce la scheda già in primo piano", async () => {
   const front = makeClient(`${SCOPE}?v=2`, { focused: true });
   const worker = loadWorker([back, front]);
   await fire(worker, "notificationclick", clickOn("?apri=gruppi").event);
-  assert.equal(front.calls.navigated.length, 1);
-  assert.equal(back.calls.navigated.length, 0);
+  assert.equal(front.calls.messages.length, 1);
+  assert.equal(back.calls.messages.length, 0);
 });
 
 test("click: un indirizzo fuori dall'app ripiega sulla pagina iniziale", async () => {
@@ -177,8 +177,8 @@ test("click: un indirizzo fuori dall'app ripiega sulla pagina iniziale", async (
   assert.deepEqual(noData.opened, [SCOPE]);
 });
 
-test("click: se la scheda non si lascia navigare si apre una nuova finestra", async () => {
-  const client = makeClient(SCOPE, { navigateFails: true });
+test("click: se la scheda non è raggiungibile si apre una nuova finestra", async () => {
+  const client = makeClient(SCOPE, { postMessageFails: true });
   const worker = loadWorker([client]);
   await fire(worker, "notificationclick", clickOn("?apri=gruppi").event);
   assert.equal(client.calls.focus, 1);
@@ -264,15 +264,15 @@ test("testo generico: stesso testo nel service worker, in pushLocal e in studyos
   assert.ok(people.includes(`jsonb_build_object('title', '${local.GENERIC_PUSH_TITLE}', 'body', '${local.GENERIC_PUSH_BODY}')`));
 });
 
-test("se la prima notifica fallisce: il ripiego di una push con account è generico, senza account resta com'era", async () => {
+test("se la prima notifica fallisce: il ripiego è sempre generico, con o senza account", async () => {
   const withAccount = loadWorker([], { failShows: 1 });
   await fire(withAccount, "push", pushWith({ kind: "invite", title: "Invito a un gruppo", body: "Ada ti invita nel gruppo Visite", url: "?apri=notifiche", tag: "group-invite:9", account: ACCOUNT_B }));
   assert.equal(withAccount.shown.length, 1);
   assert.ok(isGeneric(withAccount.shown[0], "group-invite:9"), JSON.stringify(withAccount.shown[0]));
   const legacy = loadWorker([], { failShows: 1 });
-  await fire(legacy, "push", pushWith({ kind: "invite", title: "Invito", body: "", url: "?apri=notifiche", tag: "group-invite:1" }));
+  await fire(legacy, "push", pushWith({ kind: "invite", title: "Invito", body: "Dettagli sensibili", url: "?apri=notifiche", tag: "group-invite:1" }));
   assert.equal(legacy.shown.length, 1);
-  assert.equal(legacy.shown[0].title, "Invito");
+  assert.ok(isGeneric(legacy.shown[0], "group-invite:1"), JSON.stringify(legacy.shown[0]));
 });
 
 test("senza Cache Storage o con lo storage che fallisce: la notifica compare lo stesso", async () => {

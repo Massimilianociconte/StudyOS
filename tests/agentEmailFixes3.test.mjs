@@ -48,7 +48,8 @@ test("NEW-A: gli indirizzi delle risorse del gruppo non arrivano agli agenti; un
   const board = await executeAgentTool("studyos_list_group_board", { groupId: "g1" });
   assert.equal(board.ok, true, JSON.stringify(board));
   const urls = Object.fromEntries(board.data.resources.map((item) => [item.id, item.url]));
-  for (const id of ["r1", "r2", "r3", "r4", "r5", "r7"]) assert.equal(urls[id], null, id);
+  // r3 ha userinfo (bloccato da safeUrl): undefined o null significano entrambi link non esposto.
+  for (const id of ["r1", "r2", "r3", "r4", "r5", "r7"]) assert.ok(urls[id] == null, id);
   assert.equal(urls.r6, "https://example.org/appunti?pagina=2");
   assert.deepEqual(leaksIn(board), []);
 });

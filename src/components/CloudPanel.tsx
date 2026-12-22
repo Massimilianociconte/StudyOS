@@ -214,9 +214,13 @@ export function CloudPanel() {
   const passwordRef = useRef<HTMLInputElement>(null);
   // Modifiche ai dati di altre persone non ancora inviate: l'uscita dall'account le perde.
   const sharedPending = useSharedStore((state) => state.outbox.length);
-  const [pendingEmail, setPendingEmail] = useState<string | null>(() =>
-    typeof window !== "undefined" ? localStorage.getItem(PENDING_EMAIL_KEY) : null
-  );
+  const [pendingEmail, setPendingEmail] = useState<string | null>(() => {
+    try {
+      return typeof window !== "undefined" ? localStorage.getItem(PENDING_EMAIL_KEY) : null;
+    } catch {
+      return null;
+    }
+  });
   const configured = isCloudConfigured();
 
   useEffect(() => {
@@ -231,7 +235,11 @@ export function CloudPanel() {
 
   useEffect(() => {
     if (sync.session && pendingEmail) {
-      localStorage.removeItem(PENDING_EMAIL_KEY);
+      try {
+        localStorage.removeItem(PENDING_EMAIL_KEY);
+      } catch {
+        // storage non disponibile
+      }
       setPendingEmail(null);
     }
   }, [sync.session, pendingEmail]);
@@ -264,7 +272,11 @@ export function CloudPanel() {
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Accesso non riuscito. Riprova.";
       if (/email not confirmed/i.test(msg)) {
-        localStorage.setItem(PENDING_EMAIL_KEY, email.trim());
+        try {
+          localStorage.setItem(PENDING_EMAIL_KEY, email.trim());
+        } catch {
+          // storage non disponibile
+        }
         setPendingEmail(email.trim());
         setInfo({
           kind: "pending",
@@ -296,7 +308,11 @@ export function CloudPanel() {
       if (data.session) {
         setInfo({ kind: "ok", text: "Account creato. Da ora i tuoi dati si sincronizzano da soli su tutti i dispositivi." });
       } else {
-        localStorage.setItem(PENDING_EMAIL_KEY, email.trim());
+        try {
+          localStorage.setItem(PENDING_EMAIL_KEY, email.trim());
+        } catch {
+          // storage non disponibile
+        }
         setPendingEmail(email.trim());
         setInfo({
           kind: "pending",
@@ -338,7 +354,11 @@ export function CloudPanel() {
   };
 
   const handleClearPending = () => {
-    localStorage.removeItem(PENDING_EMAIL_KEY);
+    try {
+      localStorage.removeItem(PENDING_EMAIL_KEY);
+    } catch {
+      // storage non disponibile
+    }
     setPendingEmail(null);
     setInfo(null);
   };
@@ -432,6 +452,8 @@ export function CloudPanel() {
     setInfo(null);
     try {
       await forcePullNow();
+    } catch (error) {
+      setInfo({ kind: "err", text: error instanceof Error ? error.message : "Errore durante la sincronizzazione." });
     } finally {
       setBusy(false);
     }
@@ -443,6 +465,8 @@ export function CloudPanel() {
     setInfo(null);
     try {
       await chooseAccountSwitch(choice);
+    } catch (error) {
+      setInfo({ kind: "err", text: error instanceof Error ? error.message : "Operazione non riuscita. Riprova." });
     } finally {
       setBusy(false);
     }
@@ -453,6 +477,8 @@ export function CloudPanel() {
     setInfo(null);
     try {
       await forcePushNow();
+    } catch (error) {
+      setInfo({ kind: "err", text: error instanceof Error ? error.message : "Invio non riuscito. Riprova." });
     } finally {
       setBusy(false);
     }
@@ -466,6 +492,8 @@ export function CloudPanel() {
         // Anche le modifiche ai dati di altre persone (caricato solo se ce ne sono: resta fuori dal bundle iniziale).
         sharedPending > 0 ? import("../lib/shareSync").then((module) => module.syncSharedNow()).catch(() => undefined) : undefined
       ]);
+    } catch (error) {
+      setInfo({ kind: "err", text: error instanceof Error ? error.message : "Sincronizzazione non riuscita." });
     } finally {
       setBusy(false);
     }
@@ -502,7 +530,7 @@ export function CloudPanel() {
         <div className="grid grid-cols-1 gap-3">
           <div className="quiet-panel p-4">
             <p className="text-xs font-black uppercase text-[var(--faint)]">Il tuo account</p>
-            <p className="font-black">{session.user.email}</p>
+            <p className="break-all font-black">{session.user.email}</p>
             <p className="mt-1 text-xs text-[var(--muted)]">
               {session.user.email_confirmed_at ? "Email confermata" : "Email non ancora confermata"} · Ultima sincronizzazione: {formatRelative(sync.lastSync)}
             </p>

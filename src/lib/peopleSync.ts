@@ -140,8 +140,8 @@ const pushName = async () => {
   const state = useStudyStore.getState();
   const sync = getCloudSyncState();
   const me = sync.session?.user.id;
-  // Vault chiuso o dati non ancora caricati: le preferenze non sono quelle vere.
-  if (!me || !supabase || state.loading || state.locked) return;
+  // Vault chiuso, scelta cambio account aperta o dati non ancora caricati: le preferenze non sono quelle vere.
+  if (!me || !supabase || state.loading || state.locked || sync.accountChoice) return;
   // Prima sincronizzazione in corso (nuovo dispositivo): il nome dell'account deve ancora arrivare.
   if (sync.status === "syncing") return scheduleName(NAME_DEBOUNCE_MS);
   const name = profileName();
@@ -168,9 +168,15 @@ export const initPeopleSync = () => {
   if (initialized || !supabase) return;
   initialized = true;
   let viewer: string | null = null;
+  let wasAccountChoice = false;
   subscribeCloudSync((state) => {
     const id = state.session?.user.id ?? null;
-    if (id === viewer) return;
+    const clearedChoice = wasAccountChoice && !state.accountChoice;
+    wasAccountChoice = Boolean(state.accountChoice);
+    if (id === viewer) {
+      if (clearedChoice && id) scheduleName(NAME_DEBOUNCE_MS);
+      return;
+    }
     viewer = id;
     sentName = null;
     if (id) scheduleName(NAME_DEBOUNCE_MS);
