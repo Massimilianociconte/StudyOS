@@ -86,6 +86,7 @@ export const mergedSubject = (keep: Subject, drop: Subject, now: string, name?: 
   const blankSemester = (value: string | undefined) => !value || !value.trim() || value === "Semestre";
   return {
     ...keep,
+    ...(drop.partialGrades && { partialGrades: { ...drop.partialGrades, ...keep.partialGrades } }),
     name: name && (name === keep.name || name === drop.name) ? name : keep.name,
     teacher: keep.teacher.trim() ? keep.teacher : drop.teacher,
     cfu: keep.cfu > 0 ? keep.cfu : drop.cfu,

@@ -237,7 +237,7 @@ export function GlobalSearch({ onJump }: { onJump: (view: AppView) => void }) {
           title: subject?.name ?? "Esame",
           // Non superato senza nuova data: la data passata e lo stato di prima lo farebbero sembrare in arrivo.
           subtitle: isDateToDecide(exam)
-            ? SEARCH_TEXT.examDateToDecide
+            ? (subject?.partialGrades?.[exam.id] ? "Secondo parziale · data da decidere" : SEARCH_TEXT.examDateToDecide)
             : [safeFormatDate(exam.date, "d MMM yyyy"), `${exam.preparation}% preparazione`, EXAM_STATUS_LABEL[exam.status] ?? exam.status].filter(Boolean).join(" · "),
           view: "exams",
           icon: kindIcon.exam,

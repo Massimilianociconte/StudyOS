@@ -2,6 +2,12 @@
 
 StudyOS è una PWA local-first per organizzare lo studio universitario: home con i primi passi, calendario (con import/export .ics), attività, timer e sessioni di studio, ripasso attivo a intervalli, materie, esami, libretto con media ponderata e proiezione del voto di laurea (Scienze biologiche e BARB, UNIMI), materiali, obiettivi, statistiche e backup. L'interfaccia si adatta a telefono, tablet (iPad, Galaxy Tab) e desktop.
 
+## Esami in due parziali
+
+In **Esami → Registra un voto** scegli la materia e attiva **Esame in due parziali**. Per correggere un voto già registrato, apri **Vedi voti e medie**, seleziona il voto nel libretto e attiva la stessa opzione. Verifica voto e data del primo parziale e premi **Salva parziale**. L’esame resta aperto, senza media né CFU acquisiti.
+
+Dalla scheda in Esami premi **Continua**. I pesi iniziali sono 50% e 50%. Modificando una percentuale intera, l’altra si adegua. Il secondo voto produce una media e un voto finale arrotondato all’intero più vicino (mezzo punto per eccesso). Puoi correggere il voto proposto prima di salvarlo o dal libretto. I parziali sono dati privati della materia, esclusi dalla condivisione dei progressi.
+
 ## Avvio locale
 
 ```bash

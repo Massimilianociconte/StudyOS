@@ -1,3 +1,4 @@
+import { partialAverage, partialResult } from "../lib/partialGrades";
 import { parseLocalDateTime } from "../lib/dates";
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -50,7 +51,7 @@ export function GradeDrawer({
   subjects: Subject[];
   exams: Exam[];
   onClose: () => void;
-  onSaved: (message: string, outcome: ExamOutcome) => void;
+  onSaved: (message: string, outcome: ExamOutcome | "partial") => void;
 }) {
   const { addExam, updateExam, deleteExam, addSubject } = useStudyStore(
     useShallow((state) => ({
@@ -67,6 +68,18 @@ export function GradeDrawer({
   // Giorno proposto per la materia scelta: quello dell'esame che verrà riusato, se è già passato.
   const suggestedDate = (subjectId: string) => recordDateFor(subjectId && subjectId !== "__new" ? examToRecord(exams, subjectId) : undefined);
   // Senza materie selezionabili si parte direttamente dal nuovo insegnamento.
+  const partialDraft = (id: string) => {
+    const target = exam ?? examToRecord(exams, id);
+    const parts = target && subjects.find(s => s.id === id)?.partialGrades?.[target.id];
+    return {
+      split: Boolean(parts && !parts.inactive && !target?.passFail && (target?.status !== "done" || parts.second)),
+      first: String(parts?.first ?? target?.grade ?? ""),
+      second: String(parts?.second ?? ""),
+      weight: String(parts?.firstWeight ?? 50),
+      firstDate: parts?.firstDate ?? (target && isGraded(target) ? toDateInput(target.date) : recordDateFor(target)),
+      override: parts?.second && target?.grade ? String(target.grade) : ""
+    };
+  };
   const initial = () => ({
     subjectId: exam?.subjectId ?? fixedSubjectId ?? (available.length ? "" : "__new"),
     newName: "",
@@ -76,6 +89,7 @@ export function GradeDrawer({
     grade: exam?.grade ? String(exam.grade) : "",
     honors: Boolean(exam?.honors),
     outcome: outcomeOf(exam),
+    ...partialDraft(exam?.subjectId ?? fixedSubjectId ?? ""),
     newDate: ""
   });
   const [draft, setDraft] = useState(initial);
@@ -116,6 +130,13 @@ export function GradeDrawer({
     { id: "passFail", label: GRADE_TEXT.outcomePassFail },
     ...(recording ? [{ id: "failed" as const, label: GRADE_TEXT.outcomeFailed }] : [])
   ];
+  const split = draft.split && draft.outcome === "grade";
+  const parts = { first: Number(draft.first), second: draft.second ? Number(draft.second) : undefined,
+    firstWeight: Number(draft.weight), firstDate: draft.firstDate };
+  const validWeight = Number.isInteger(parts.firstWeight) && parts.firstWeight > 0 && parts.firstWeight < 100;
+  const average = split && validWeight && isValidGrade(parts.first) && isValidGrade(parts.second) ? partialAverage(parts) : undefined;
+  const finalGrade = split ? draft.override || (average === undefined ? "" : String(Math.round(average))) : draft.grade;
+  const incomplete = split && !draft.second;
   const todayStart = `${format(new Date(), "yyyy-MM-dd")}T00:00`;
 
   // Stessa regola del modulo dell'esame («Sostenuto» con voto): vedi markSubjectPassed.
@@ -144,9 +165,15 @@ export function GradeDrawer({
     }
 
     const passFail = draft.outcome === "passFail";
-    const grade = Number(draft.grade);
-    if (!passFail && !isValidGrade(grade)) return fail(`Scegli un voto da ${MIN_GRADE} a ${MAX_GRADE}.`);
-    const noon = recordInstantFor(draft.date);
+    if (split) {
+      if (!isValidGrade(parts.first)) return fail("Scegli il voto del primo parziale.");
+      if (!validWeight) return fail("Inserisci un peso intero tra 1 e 99%.");
+      if (!recordInstantFor(parts.firstDate)) return fail("Controlla la data del primo parziale.");
+      if (!incomplete && parts.firstDate > draft.date) return fail("Il secondo parziale deve essere successivo o nello stesso giorno del primo.");
+    }
+    const grade = Number(finalGrade);
+    if (!passFail && !incomplete && !isValidGrade(grade)) return fail(`Scegli un voto da ${MIN_GRADE} a ${MAX_GRADE}.`);
+    const noon = recordInstantFor(incomplete ? parts.firstDate : draft.date);
     if (!noon) return fail("Data non valida: scegli il giorno dell'esame.");
     const honors = !passFail && grade === MAX_GRADE && draft.honors;
     // Lo stesso giorno dell'esame che si registra (o si riusa) tiene la sua ora; un altro giorno va alle 12.
@@ -160,13 +187,6 @@ export function GradeDrawer({
     });
     const outcome = passFail ? "idoneità" : honors ? "30 e lode" : String(grade);
 
-    if (exam) {
-      await updateExam(exam.id, { ...resultFor(exam), tags: withoutDateToDecide(exam.tags) });
-      if (recording) await markPassed(exam.subjectId);
-      onSaved(GRADE_TEXT.saved(subjectName || "Esame", outcome, passFail, editing), draft.outcome);
-      return;
-    }
-
     let subjectId = draft.subjectId;
     let name = subjectName;
     if (creating) {
@@ -178,13 +198,13 @@ export function GradeDrawer({
       const twin = exactDuplicate({ name }, subjects);
       if (twin) {
         if (available.some((subject) => subject.id === twin.subject.id)) {
-          setDraft((current) => ({ ...current, subjectId: twin.subject.id, newName: "" }));
+          setDraft((current) => ({ ...current, subjectId: twin.subject.id, ...partialDraft(twin.subject.id), date: suggestedDate(twin.subject.id), newName: "" }));
           return fail(GRADE_TEXT.existingPicked(twin.subject.name));
         }
         return fail(GRADE_TEXT.existingUnavailable(twin.subject.name));
       }
       try {
-        subjectId = await addSubject({ name, cfu, status: "completed", semester: "" });
+        subjectId = await addSubject({ name, cfu, status: incomplete ? "active" : "completed", semester: "" });
       } catch (problem) {
         if (problem instanceof SubjectDuplicateError) return fail(problem.message);
         throw problem;
@@ -192,11 +212,24 @@ export function GradeDrawer({
     }
     if (!subjectId) return fail("Scegli la materia dell'esame.");
     // Riusa l'esame «Sostenuto» senza voto (o il primo da dare): la materia resta una riga del libretto.
-    const pendingExam = examToRecord(exams, subjectId);
-    if (pendingExam) await updateExam(pendingExam.id, { ...resultFor(pendingExam), tags: withoutDateToDecide(pendingExam.tags) });
+    const pendingExam = exam ?? examToRecord(exams, subjectId);
+    if (split) {
+      const date = recordInstantFor(incomplete ? parts.firstDate : draft.date, pendingExam)!;
+      const result = partialResult(parts, date, pendingExam, grade, honors);
+      if (pendingExam) await updateExam(pendingExam.id, result, parts);
+      else await addExam({ subjectId, ...result, date }, parts);
+      if (incomplete) onSaved(`${name} · Primo parziale salvato (${parts.first}/30). L’esame resta aperto.`, "partial");
+      else onSaved(GRADE_TEXT.saved(name, outcome, false, editing), "grade");
+      return;
+    }
+    if (pendingExam) {
+      const previous = subjects.find(s => s.id === subjectId)?.partialGrades?.[pendingExam.id];
+      const retained = previous && !previous.inactive ? { ...previous, inactive: true } : undefined;
+      await updateExam(pendingExam.id, { ...resultFor(pendingExam), tags: withoutDateToDecide(pendingExam.tags) }, retained);
+    }
     else await addExam({ subjectId, targetGrade: Math.min(MAX_GRADE, grade || 28), ...resultFor() });
-    await markPassed(subjectId);
-    onSaved(GRADE_TEXT.saved(name, outcome, passFail, false), draft.outcome);
+    if (!editing) await markPassed(subjectId);
+    onSaved(GRADE_TEXT.saved(name, outcome, passFail, editing), draft.outcome);
   };
 
   const remove = async () => {
@@ -247,7 +280,7 @@ export function GradeDrawer({
           </div>
         ) : (
           <div className="flex items-center gap-2">
-            {editing ? (
+            {editing && !split ? (
               <Button variant="danger" icon="Trash2" onClick={() => void remove()} disabled={once.busy}>
                 Elimina voto
               </Button>
@@ -258,7 +291,7 @@ export function GradeDrawer({
               Annulla
             </Button>
             <Button variant="primary" icon="Check" onClick={() => void save()} disabled={once.busy}>
-              {editing ? "Salva voto" : recording ? GRADE_TEXT.saveOutcome : GRADE_TEXT.recordButton(draft.outcome)}
+              {incomplete ? "Salva parziale" : split ? "Salva voto finale" : editing ? "Salva voto" : recording ? GRADE_TEXT.saveOutcome : GRADE_TEXT.recordButton(draft.outcome)}
             </Button>
           </div>
         )
@@ -269,7 +302,7 @@ export function GradeDrawer({
           <Field label="Materia">
             <IconSelect
               value={draft.subjectId}
-              onChange={(subjectId) => setDraft((value) => ({ ...value, subjectId, date: suggestedDate(subjectId) }))}
+              onChange={(subjectId) => setDraft((value) => ({ ...value, subjectId, ...partialDraft(subjectId), grade: "", honors: false, date: suggestedDate(subjectId) }))}
               placeholder="Scegli la materia"
               options={[
                 ...available.map((subject) => ({ value: subject.id, label: `${subject.name} · ${subject.cfu} CFU`, mark: <SubjectOptionMark subject={subject} /> })),
@@ -319,33 +352,61 @@ export function GradeDrawer({
           </div>
         ) : (
           <>
-            <div className={`grid gap-2 ${draft.outcome === "grade" ? "grid-cols-2" : "grid-cols-1"}`}>
-              {draft.outcome === "grade" ? (
-                <Field label="Voto">
-                  <select
-                    className={inputClass}
-                    value={draft.grade}
-                    onChange={(event) => setDraft((value) => ({ ...value, grade: event.target.value, honors: event.target.value === String(MAX_GRADE) && value.honors }))}
-                  >
-                    <option value="">Scegli il voto</option>
-                    {GRADES.map((grade) => (
-                      <option key={grade} value={grade}>
-                        {grade}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              ) : null}
-              <DateField label="Data dell'esame" value={draft.date} onChange={(date) => setDraft((value) => ({ ...value, date }))} />
-            </div>
-            {draft.outcome === "grade" ? (
+            {draft.outcome === "grade" && (
+              <label className="flex min-h-11 items-center gap-2 text-sm font-bold">
+                <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={split}
+                  onChange={event => setDraft({ ...draft, split: event.target.checked, honors: false })} />
+                Esame in due parziali
+              </label>
+            )}
+            {split && (
+              <>
+                {(["first", "second"] as const).map((key, index) => (
+                  <div key={key} className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
+                    <Field label={index ? "Secondo parziale" : "Primo parziale"}>
+                      <select className={inputClass} value={draft[key]}
+                        onChange={e => setDraft({ ...draft, [key]: e.target.value, override: "", honors: false })}>
+                        <option value="">{index ? "Da sostenere" : "Scegli il voto"}</option>
+                        {GRADES.map(g => <option key={g}>{g}</option>)}
+                      </select>
+                    </Field>
+                    <Field label="Peso %">
+                      <input className={inputClass} type="number" min={1} max={99} inputMode="numeric"
+                        aria-label={index ? "Peso secondo parziale" : "Peso primo parziale"}
+                        value={index && draft.weight ? 100 - parts.firstWeight : draft.weight}
+                        onChange={e => setDraft({ ...draft, weight: index && e.target.value ? String(100 - Number(e.target.value)) : e.target.value, override: "", honors: false })} />
+                    </Field>
+                  </div>
+                ))}
+                <DateField label="Data primo parziale" value={draft.firstDate} onChange={firstDate => setDraft({ ...draft, firstDate })} />
+                <p aria-live="polite" className="text-sm font-bold text-[var(--muted)]">
+                  {incomplete ? "Con il solo primo parziale l’esame resta aperto e non conta per media e CFU." :
+                    average !== undefined ? `Media ${average.toLocaleString("it-IT")}/30. Voto proposto ${Math.round(average)}. Puoi modificarlo qui sotto.` : "Controlla i voti e i pesi."}
+                </p>
+              </>
+            )}
+            {!incomplete && (
+              <div className={`grid gap-2 ${draft.outcome === "grade" ? "grid-cols-2" : "grid-cols-1"}`}>
+                {draft.outcome === "grade" && (
+                  <Field label={split ? "Voto finale" : "Voto"}>
+                    <select className={inputClass} value={finalGrade}
+                      onChange={e => setDraft({ ...draft, [split ? "override" : "grade"]: e.target.value, honors: e.target.value === String(MAX_GRADE) && draft.honors })}>
+                      <option value="">{split ? "Usa la media" : "Scegli il voto"}</option>
+                      {GRADES.map(g => <option key={g}>{g}</option>)}
+                    </select>
+                  </Field>
+                )}
+                <DateField label={split ? "Data secondo parziale" : "Data dell'esame"} value={draft.date} onChange={date => setDraft({ ...draft, date })} />
+              </div>
+            )}
+            {draft.outcome === "grade" && !incomplete ? (
               <span className="flex items-center gap-1.5">
                 <label className="flex min-h-11 items-center gap-2 text-sm font-bold">
                   <input
                     type="checkbox"
                     className="h-4 w-4 accent-[var(--accent)]"
                     checked={draft.honors}
-                    disabled={draft.grade !== String(MAX_GRADE)}
+                    disabled={finalGrade !== String(MAX_GRADE)}
                     onChange={(event) => setDraft((value) => ({ ...value, honors: event.target.checked }))}
                   />
                   Lode (solo con 30)

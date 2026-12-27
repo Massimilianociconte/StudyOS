@@ -29,6 +29,7 @@ export const EXAMS_TEXT = {
   recordOutcome: "Registra l'esito",
   librettoHint: "Medie e voto di laurea sono in Libretto e laurea.",
   /** Esame non superato senza la nuova data. */
+  partialDate: "Secondo parziale · data da decidere",
   dateToDecide: "Non superato · nuova data da decidere",
   dateToDecideShort: "Data",
   dateToDecideBox: "da decidere",

@@ -136,6 +136,7 @@ export function MyPlanSection({
         onClose={() => setGrading(false)}
         onSaved={(message, outcome) => {
           setGrading(false);
+          if (outcome === "partial") return onMessage(message);
           const latest = useStudyStore.getState().exams.filter((exam) => exam.subjectId === subjectId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
           patch({ status: outcome === "failed" ? "failed" : "passed", ...(latest ? { examId: latest.id } : {}), ...(subjectId ? { subjectId } : {}) });
           onMessage(message);

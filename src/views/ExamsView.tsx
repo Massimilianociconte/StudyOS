@@ -542,7 +542,7 @@ function PersonalExamsView({
                     <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: subjectColor(subjects, exam.subjectId) }} />
                     <button type="button" onClick={() => openEdit(exam)} className="min-w-0 flex-1 basis-40 text-left">
                       <span className="one-line-safe block text-sm font-extrabold">{subjectName(subjects, exam.subjectId)}</span>
-                      <span className="block text-xs font-bold text-[var(--muted)]">{format(parseISO(exam.date), "d MMMM yyyy", { locale: it })} · com'è andata?</span>
+                      <span className="block text-xs font-bold text-[var(--muted)]">{format(parseISO(exam.date), "d MMMM yyyy", { locale: it })} · {subjects.find(s => s.id === exam.subjectId)?.partialGrades?.[exam.id]?.first ? "Secondo parziale" : "com'è andata?"}</span>
                     </button>
                     <Button
                       variant="soft"
@@ -573,6 +573,8 @@ function PersonalExamsView({
                   review={reviewStatus(exam.subjectId, topics)}
                   programToAdd={programToAdd(exam.subjectId, exam.program, topics).length}
                   onPrep={(delta) => void updateExam(exam.id, { preparation: Math.max(0, Math.min(100, exam.preparation + delta)) })}
+                  firstGrade={subjects.find(s => s.id === exam.subjectId)?.partialGrades?.[exam.id]?.first}
+                  onGrade={() => openGrade(exam)}
                   onEdit={() => openEdit(exam)}
                   onImportProgram={() => void importProgram(exam)}
                   onLink={(target) => followLink(target, exam.subjectId)}
@@ -599,7 +601,7 @@ function PersonalExamsView({
         onSaved={(text, outcome) => {
           setGradeOpen(false);
           // Non superato: niente libretto, l'avviso dice che l'esame resta aperto.
-          setNotice(outcome === "failed" ? text : `${text} ${EXAMS_TEXT.librettoHint}`);
+          setNotice(outcome === "failed" || outcome === "partial" ? text : `${text} ${EXAMS_TEXT.librettoHint}`);
         }}
       />
 
@@ -807,6 +809,8 @@ function ExamCard({
   review,
   programToAdd,
   onPrep,
+  firstGrade,
+  onGrade,
   onEdit,
   onImportProgram,
   onLink
@@ -823,6 +827,8 @@ function ExamCard({
   /** Voci del programma non ancora nel ripasso: quante ne aggiunge «Aggiungi al ripasso». */
   programToAdd: number;
   onPrep: (delta: number) => void;
+  firstGrade?: number;
+  onGrade: () => void;
   onEdit: () => void;
   onImportProgram: () => void;
   onLink: (target: ExamLinkTarget) => void;
@@ -855,7 +861,7 @@ function ExamCard({
           <p className="text-xs font-bold text-[var(--muted)]">
             {/* A mezzanotte (esame con la sola data) niente «· 00:00», come nel calendario. */}
             {dateToDecide
-              ? EXAMS_TEXT.dateToDecide
+              ? (firstGrade ? EXAMS_TEXT.partialDate : EXAMS_TEXT.dateToDecide)
               : [capitalizeFirst(format(parseISO(exam.date), "EEEE d MMMM", { locale: it })), examTimeLabel(exam.date)].filter(Boolean).join(" · ")}
             {cover && !dateToDecide ? ` · ${EXAMS_TEXT.countdownInline(remaining)}` : ""}
           </p>
@@ -864,6 +870,7 @@ function ExamCard({
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        {firstGrade && <Button variant="soft" icon="Award" onClick={onGrade}>1° parziale {firstGrade}/30 · Continua</Button>}
         <Tag>{EXAM_STATUS_LABEL[exam.status]}</Tag>
         <Tag>Voto obiettivo {exam.targetGrade}</Tag>
         {risk ? (

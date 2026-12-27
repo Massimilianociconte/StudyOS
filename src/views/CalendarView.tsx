@@ -1514,7 +1514,7 @@ function ExamSession({
                 )}
                 <Tag>{EXAM_STATUS_LABEL[exam.status]}</Tag>
               </span>
-              <span className="block text-xs font-bold text-[var(--muted)]">{dateToDecide ? EXAMS_TEXT.dateToDecide : CALENDAR_TEXT.examWhen(days, when)}</span>
+              <span className="block text-xs font-bold text-[var(--muted)]">{dateToDecide ? (subjects.find(s => s.id === exam.subjectId)?.partialGrades?.[exam.id] ? EXAMS_TEXT.partialDate : EXAMS_TEXT.dateToDecide) : CALENDAR_TEXT.examWhen(days, when)}</span>
               <span className="mt-2 flex items-center gap-1 font-black">
                 <span className="two-line-safe min-w-0">{name}</span>
                 <Icon name="ChevronRight" className="motion-safe h-4 w-4 shrink-0 text-[var(--muted)] group-hover:translate-x-0.5 group-hover:text-[var(--accent-ink)]" />

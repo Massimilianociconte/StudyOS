@@ -1,3 +1,4 @@
+import { syncPartialGrades } from "../lib/partialGrades";
 import { create } from "zustand";
 import type { BarbExamSession } from "../lib/university/examTypes";
 import { barbReminderEventId, preserveBarbReminderDates } from "../lib/barbReminders";
@@ -21,6 +22,7 @@ import type {
   CalendarEvent,
   DashboardWidget,
   Exam,
+  PartialGrades,
   ExamPlan,
   AiAnalysis,
   AiRequest,
@@ -248,8 +250,8 @@ interface StudyState {
    * sessioni e widget restano senza materia, materiali/note/promemoria collegati si staccano.
    */
   deleteSubject: (id: string) => Promise<void>;
-  addExam: (exam: Partial<Exam> & Pick<Exam, "subjectId" | "date">) => Promise<void>;
-  updateExam: (id: string, patch: Partial<Exam>) => Promise<void>;
+  addExam: (exam: Partial<Exam> & Pick<Exam, "subjectId" | "date">, parts?: PartialGrades) => Promise<void>;
+  updateExam: (id: string, patch: Partial<Exam>, parts?: PartialGrades) => Promise<void>;
   deleteExam: (id: string) => Promise<void>;
   /** Piano personale di un appello del gruppo: lo crea alla prima scelta (serve l'appello), poi lo aggiorna. */
   planExam: (sessionId: string, patch: ExamPlanPatch, session?: GroupExamSession, groupName?: string) => Promise<ExamPlan | null>;
@@ -1595,7 +1597,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
       await commit();
     },
 
-    addExam: async (exam) => {
+    addExam: async (exam, parts) => {
       const created: Exam = {
         id: createId("exam"),
         createdAt: nowIso(),
@@ -1615,15 +1617,22 @@ export const useStudyStore = create<StudyState>((set, get) => {
         honors: exam.honors,
         passFail: exam.passFail
       };
-      set((state) => ({ exams: [created, ...state.exams] }));
+      set((state) => ({
+        exams: [created, ...state.exams],
+        subjects: syncPartialGrades(state.subjects, state.exams, undefined, created, created.updatedAt, parts)
+      }));
       await commit();
     },
 
-    updateExam: async (id, patch) => {
+    updateExam: async (id, patch, parts) => {
       const before = get();
-      set((state) => ({
-        exams: state.exams.map((exam) => (exam.id === id ? { ...exam, ...patch, updatedAt: nowIso() } : exam))
-      }));
+      const current = before.exams.find(exam => exam.id === id);
+      if (!current) return;
+      const updated = { ...current, ...patch, updatedAt: nowIso() };
+      set({
+        exams: before.exams.map(exam => exam.id === id ? updated : exam),
+        subjects: syncPartialGrades(before.subjects, before.exams, current, updated, updated.updatedAt, parts)
+      });
       const full = completeFullSubjects(before, [examProgressSubject(before.exams.find((exam) => exam.id === id), get().exams.find((exam) => exam.id === id))]);
       await commit();
       await notifyFullSubjects(full);
@@ -1634,6 +1643,7 @@ export const useStudyStore = create<StudyState>((set, get) => {
       const now = nowIso();
       set((state) => ({
         exams: state.exams.filter((exam) => exam.id !== id),
+        subjects: syncPartialGrades(state.subjects, state.exams, state.exams.find(e => e.id === id), undefined, now),
         attachments: state.attachments.map(detach),
         notes: state.notes.map(detach),
         reminders: state.reminders.map(detach),

@@ -85,7 +85,18 @@ export type AppView =
   | "learn"
   | "settings";
 
+export interface PartialGrades {
+  first: number;
+  firstWeight: number;
+  firstDate: string;
+  second?: number;
+  /** Voto unico scelto in seguito. Conserva i parziali senza riattivarli. */
+  inactive?: boolean;
+}
+
 export interface Subject extends BaseEntity {
+  /** Parziali privati per ID esame, esclusi dalla condivisione dei progressi. */
+  partialGrades?: Record<ID, PartialGrades>;
   /** Collegamento stabile al catalogo universitario, preservato anche rinominando la materia. */
   universityCourseId?: string;
   /** Semestre personale esplicitamente scelto; assente = semestre ufficiale del corso. */
