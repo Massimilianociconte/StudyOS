@@ -15,7 +15,8 @@ import { eventTypeLabel } from "../../lib/eventColors";
 import type { Holiday } from "../../lib/holidays";
 import { continuedFrom, holidaysByDay, listDayOf, occasionText, spanText } from "../../lib/calendarRender";
 import { HolidayChip, HolidaysNote, TypeIcon, useEventPaint, useEventTheme } from "./bars";
-import { ExamChip, TaskChip } from "./chips";
+import { DayTaskList } from "./DayTaskList";
+import { ExamChip } from "./chips";
 import { allDayEventLabel, defaultStartFor, editOccurrence, eventOrigin, ORIGIN_SHORT_LABEL, occurrenceSubject, pointerPoint, sharedOutline, sharedOutlineClass } from "./shared";
 import type { CalendarOccurrence, Handlers } from "./types";
 
@@ -112,11 +113,7 @@ export function DayList({
                     <EventRow item={item} handlers={handlers} listDay={todayYmd(day)} />
                   </li>
                 ))}
-                {dayTasks.map((task) => (
-                  <li key={task.id}>
-                    <TaskChip task={task} handlers={handlers} roomy />
-                  </li>
-                ))}
+                {dayTasks.length > 0 && <li><DayTaskList day={todayYmd(day)} tasks={dayTasks} handlers={handlers} roomy /></li>}
               </ul>
             )}
           </section>

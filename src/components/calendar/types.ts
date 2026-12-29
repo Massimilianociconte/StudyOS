@@ -27,6 +27,7 @@ export interface Handlers {
   subjects: Subjects;
   /** `occurrence`: l'occorrenza toccata, se l'evento si ripete (chi apre l'editor sceglie cosa farne). */
   onEditEvent: (id: string, ownerId?: string, occurrence?: OccurrenceRef) => void;
+  onReorderTasks: (day: string, ids: string[]) => void;
   onEditTask: (id: string) => void;
   onToggleTask: (id: string) => void;
   onCreate: (at: Date, kind?: "event" | "task") => void;

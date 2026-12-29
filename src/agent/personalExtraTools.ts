@@ -1,6 +1,8 @@
 // Strumenti personali in più: eliminare una materia, etichette, promemoria autonomi e controllo di
 // coerenza (spec §9–10). Dati personali dallo store; appelli dei gruppi dallo store in memoria.
 import { addDays } from "date-fns";
+import { parseYmd } from "../lib/datePicker";
+import { calendarTaskDay, compareDayTasks, compareNumberedTasks } from "../lib/calendarTaskOrder";
 import { contactTargetId, scheduleRuleTargetId } from "../lib/catalogOverrides";
 import { checkConsistency, type ConsistencyInput, type ConsistencyIssue, type IssueSeverity } from "../lib/examConsistency";
 import { normalizeCourseName } from "../lib/groupExams";
@@ -19,6 +21,26 @@ const agentGroupNames = (list: readonly GroupExamGroup[]): ReadonlyMap<string, s
 
 const NOTHING = "Niente da cambiare: indica almeno un campo.";
 const NO_REMINDER = "Promemoria non trovato: usa un id di studyos_list_reminders.";
+
+/** Una sola operazione di store, condivisa con la UI; nessuna modifica a titoli o scadenze. */
+export const reorderDayTasksTool = async (args: Args): Promise<AgentCallResult> => {
+  const day = text(args.day);
+  if (!parseYmd(day))
+    return fail("invalid", "Indica un giorno valido nel formato YYYY-MM-DD.");
+  if (args.order !== "number" && args.order !== "priority")
+    return fail("invalid", "Indica number o priority.");
+  const current = state();
+  if (args.subjectId !== undefined && !current.subjects.some(s => s.id === args.subjectId))
+    return fail("not_found", "Materia personale non trovata.");
+  const tasks = current.tasks.filter(t => t.status !== "archived" && !t.archived && calendarTaskDay(t) === day);
+  if (tasks.length > 100) return fail("invalid", "Più di 100 attività in questo giorno: non è stato modificato nulla.");
+  const rank = { urgent: 0, high: 1, medium: 2, low: 3 } as const;
+  const selected = tasks.filter(t => !args.subjectId || t.subjectId === args.subjectId);
+  selected.sort(args.order === "number" ? compareNumberedTasks : (a, b) => rank[a.priority] - rank[b.priority] || compareDayTasks(a, b));
+  const orderedIds = selected.map(t => t.id);
+  if (orderedIds.length >= 2) await current.reorderDayTasks(day, orderedIds);
+  return ok({ day, order: args.order, count: orderedIds.length, orderedIds });
+};
 
 export const deleteSubjectTool = async (args: Args): Promise<AgentCallResult> => {
   const id = text(args.id);

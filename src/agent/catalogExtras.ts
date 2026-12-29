@@ -10,6 +10,19 @@ const REMINDER = { ...ID, description: "id del promemoria da studyos_list_remind
 
 export const EXTRA_TOOLS: readonly AgentTool[] = [
   {
+    name: "studyos_reorder_day_tasks",
+    title: "Riordina le attività di un giorno",
+    description: "Riordina solo le attività personali nella lista del calendario di un giorno civile, incluse quelle completate, escluse le archiviate. number segue la numerazione iniziale del titolo (2 prima di 10); priority mette prima le urgenti, poi alte, medie, basse. subjectId facoltativo: riordina solo le attività di quella materia lasciando le altre nei loro posti. Non cambia titoli, scadenze, orari o eventi. Massimo 100 attività nella giornata.",
+    risk: "write",
+    idempotent: true,
+    inputSchema: objectSchema({
+      day: { ...DAY, minLength: 10, maxLength: 10, format: "date", description: "Giorno civile nel fuso dell'account (YYYY-MM-DD)." },
+      order: { type: "string", enum: ["number", "priority"], description: "Criterio richiesto dalla persona." },
+      subjectId: ID
+    }, ["day", "order"]),
+    summary: (args) => `Riordinare le attività del ${label(args.day, "giorno indicato")} per ${args.order === "priority" ? "priorità" : "numero"}`
+  },
+  {
     name: "studyos_delete_subject",
     title: "Elimina una materia",
     description:

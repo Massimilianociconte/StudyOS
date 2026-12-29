@@ -2,6 +2,12 @@
 
 StudyOS è una PWA local-first per organizzare lo studio universitario: home con i primi passi, calendario (con import/export .ics), attività, timer e sessioni di studio, ripasso attivo a intervalli, materie, esami, libretto con media ponderata e proiezione del voto di laurea (Scienze biologiche e BARB, UNIMI), materiali, obiettivi, statistiche e backup. L'interfaccia si adatta a telefono, tablet (iPad, Galaxy Tab) e desktop.
 
+## Ordine delle attività nel calendario
+
+In **Calendario → Giorno**, le attività con un numero iniziale seguono la sequenza numerica (01, 02, …, 10). Per cambiarla, trascina la maniglia accanto al titolo. Puoi anche toccarla e scegliere **Sposta su** o **Sposta giù**, oppure usare le frecce ↑ e ↓ quando la maniglia ha il focus. Sul telefono, **Mostra altri** apre l’elenco completo.
+
+Il riordino vale solo per quel giorno: non cambia gli orari, le scadenze o lo stato delle attività. Con un filtro attivo, le attività nascoste conservano il loro posto. L’ordine si salva sul dispositivo e, se hai attivato la sincronizzazione, segue il tuo account. Anche Settimana e Agenda consentono il riordino; Mese mostra l’ordine salvato.
+
 ## Esami in due parziali
 
 In **Esami → Registra un voto** scegli la materia e attiva **Esame in due parziali**. Per correggere un voto già registrato, apri **Vedi voti e medie**, seleziona il voto nel libretto e attiva la stessa opzione. Verifica voto e data del primo parziale e premi **Salva parziale**. L’esame resta aperto, senza media né CFU acquisiti.

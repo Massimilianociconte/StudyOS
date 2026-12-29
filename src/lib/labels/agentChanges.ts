@@ -39,6 +39,7 @@ export const CHANGE_FIELD_LABEL: Record<string, string> = {
   status: "stato",
   priority: "priorità",
   dueDate: "scadenza",
+  calendarOrder: "ordine nel calendario",
   start: "inizio",
   end: "fine",
   allDay: "tutto il giorno",

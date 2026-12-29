@@ -32,7 +32,8 @@ import {
   type PlacedPiece
 } from "../../lib/calendarRender";
 import { EventBar, HolidayChip, TypeIcon, eventBars, useEventPaint, useEventTheme } from "./bars";
-import { ExamChip, TaskChip } from "./chips";
+import { DayTaskList } from "./DayTaskList";
+import { ExamChip } from "./chips";
 import { EventRow } from "./DayList";
 import {
   COARSE_QUERY,
@@ -138,7 +139,7 @@ export function TimeGrid({
       holidays: laneRow ? [] : holidays.filter((holiday) => holiday.date === ymd),
       pieces,
       layout: layoutTimedDay(pieces, { hourHeight, columnWidth, pointer }),
-      tasks: tasks.filter((task) => task.dueDate && isSameDay(parseISO(task.dueDate), day)).sort((a, b) => (a.dueDate ?? "").localeCompare(b.dueDate ?? "")),
+      tasks: tasks.filter((task) => task.dueDate && isSameDay(parseISO(task.dueDate), day)),
       exams: exams.filter((exam) => isSameDay(parseISO(exam.date), day))
     };
   });
@@ -300,15 +301,11 @@ export function TimeGrid({
                       />
                     );
                   })}
-                  {visibleActiveTasks.map((task) => (
-                    <TaskChip key={task.id} task={task} handlers={handlers} roomy />
-                  ))}
+                  <DayTaskList day={entry.ymd} tasks={showAllMobile ? entry.tasks : visibleActiveTasks} handlers={handlers} roomy />
                   {showAllMobile && doneBars.map((bar) => (
                     <EventBar key={bar.id} item={bar.item} handlers={handlers} showOrigin className="min-h-9 rounded-[10px] px-2.5 text-xs" />
                   ))}
-                  {showAllMobile && doneTasks.map((task) => (
-                    <TaskChip key={task.id} task={task} handlers={handlers} roomy />
-                  ))}
+
                 </div>
               </div>
             );
@@ -369,9 +366,7 @@ export function TimeGrid({
                 {entry.exams.map((exam) => (
                   <ExamChip key={exam.id} exam={exam} subjects={handlers.subjects} onOpen={handlers.onOpenExam} />
                 ))}
-                {entry.tasks.slice(0, limit).map((task) => (
-                  <TaskChip key={task.id} task={task} handlers={handlers} />
-                ))}
+                <DayTaskList day={entry.ymd} tasks={entry.tasks.slice(0, limit)} handlers={handlers} />
                 {hidden > 0 && days.length > 1 ? (
                   <button
                     type="button"

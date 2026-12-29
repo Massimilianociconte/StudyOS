@@ -3,6 +3,9 @@ import test from "node:test";
 import { findAgentTool } from "../src/agent/catalog.ts";
 import { EXTRA_TOOL_NAMES } from "../src/agent/catalogExtras.ts";
 import { executeAgentTool } from "../src/agent/execute.ts";
+import { db, dataTables } from "../src/lib/db.ts";
+import { resetBaseline } from "../src/lib/persistence.ts";
+import { pickCollections } from "../src/lib/collections.ts";
 import { retag, tagSummary } from "../src/lib/itemTags.ts";
 import { linkedCounts } from "../src/lib/subjectLinks.ts";
 import { useGroupExamStore } from "../src/store/useGroupExamStore.ts";
@@ -31,8 +34,8 @@ const seed = (patch = {}) => {
   useGroupExamStore.getState().reset();
 };
 
-test("catalogo: nove strumenti, eliminazioni e unioni con confirm", () => {
-  assert.equal(EXTRA_TOOL_NAMES.length, 9);
+test("catalogo: dieci strumenti, eliminazioni e unioni con confirm", () => {
+  assert.equal(EXTRA_TOOL_NAMES.length, 10);
   assert.equal(findAgentTool("studyos_merge_subjects").risk, "destructive");
   for (const name of EXTRA_TOOL_NAMES) assert.ok(findAgentTool(name), name);
   assert.equal(findAgentTool("studyos_delete_subject").risk, "destructive");
@@ -144,4 +147,37 @@ test("controllo di coerenza: ambito, gravità minima, appelli non letti", async 
   const errors = await executeAgentTool("studyos_check_consistency", { minSeverity: "error" });
   assert.deepEqual(errors.data.items.map((issue) => issue.code), ["duplicate_session"]);
   useGroupExamStore.getState().reset();
+});
+
+test("riordino personale per materia conserva gli slot nascosti; input non validi non scrivono", async (t) => {
+  const name = "studyos_reorder_day_tasks";
+  assert.equal(findAgentTool(name).risk, "write");
+  const task = (id, numero, priority, subjectId = "s1") => ({
+    ...base, id, title: numero + " · test", priority, subjectId, dueDate: "2026-12-30", status: "todo"
+  });
+  const a = task("a", "01", "low"), b = task("b", "02", "urgent", "s2"), c = task("c", "03", "high");
+  seed({ tasks:[a,b,c] });
+  const queued = [];
+  t.mock.method(db, "transaction", async (_mode, _tables, scope) => scope());
+  t.mock.method(db.settings, "put", async () => undefined);
+  t.mock.method(db.syncOutbox, "bulkPut", async rows => void queued.push(...rows));
+  for (const table of dataTables) {
+    t.mock.method(table, "bulkPut", async () => undefined);
+    t.mock.method(table, "bulkDelete", async () => undefined);
+  }
+  resetBaseline(pickCollections(useStudyStore.getState()), useStudyStore.getState().settings);
+  const result = await executeAgentTool(name, { day: "2026-12-30", order: "priority", subjectId: "s1" });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.data.orderedIds, ["c","a"]);
+  assert.deepEqual(useStudyStore.getState().tasks.map(t => [t.id,t.calendarOrder.position]), [["a",2],["b",1],["c",0]]);
+  assert.deepEqual(queued.map(row => row.key).sort(), ["task:a", "task:b", "task:c"]);
+  const snapshot = useStudyStore.getState().tasks;
+  for (const bad of [{ day: "", order: "number" }, { day: "2026-12-30", order: "typo" }, { day: "2026-12-30", order: "number", subjectId: "other-account" }]) {
+    assert.equal((await executeAgentTool(name, bad)).ok, false);
+    assert.equal(useStudyStore.getState().tasks, snapshot);
+  }
+  seed({ tasks:Array.from({ length:101 }, (_,i) => task("big"+i, String(i), "low")) });
+  const big = useStudyStore.getState().tasks;
+  assert.equal((await executeAgentTool(name, { day:"2026-12-30", order:"number" })).code, "invalid");
+  assert.equal(useStudyStore.getState().tasks, big);
 });

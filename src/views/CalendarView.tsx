@@ -23,6 +23,7 @@ import {
   startOfWeek
 } from "date-fns";
 import { it } from "date-fns/locale";
+import { compareDayTasks } from "../lib/calendarTaskOrder";
 import { selectPreferences, useStudyStore } from "../store/useStudyStore";
 import { confirmDialog } from "../components/ConfirmDialog";
 import { sharedOfTypes, useSharedStore } from "../store/useSharedStore";
@@ -485,7 +486,7 @@ export function CalendarView() {
     }
     return [...result.values()];
   }, [received, labels]);
-  const calendarTasks = useMemo(() => tasks.filter((task) => task.dueDate && task.status !== "archived"), [tasks]);
+  const calendarTasks = useMemo(() => tasks.filter((task) => task.dueDate && !task.archived && task.status !== "archived").sort(compareDayTasks), [tasks]);
   // Festività italiane: calcolate per il periodo visibile, mai salvate né esportate; non contano negli
   // stati vuoti e il filtro per materia non le tocca. "Festività" le spegne (scelta del dispositivo).
   const [showHolidays, setShowHolidays] = useUiState<boolean>("calendar.holidays", true, {
@@ -789,6 +790,10 @@ export function CalendarView() {
 
   const handlers: Handlers = {
     subjects,
+    onReorderTasks: (day, ids) => {
+      void useStudyStore.getState().reorderDayTasks(day, ids)
+        .catch((cause) => setNotice(cause instanceof Error ? cause.message : "Impossibile salvare l’ordine delle attività."));
+    },
     onEditEvent: (id, ownerId, occurrence) => {
       const groupSessionId = sessionIdOfEventId(id);
       if (groupSessionId) {

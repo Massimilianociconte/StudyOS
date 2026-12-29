@@ -68,6 +68,7 @@ import { collectionTable, dataTables, db, readSnapshotFromDb } from "../lib/db";
 import { decryptWithKey, deriveVaultKey, encryptWithKey, makePassphraseVerifier, verifyPassphrase } from "../lib/crypto";
 import { checkNewFile, withStoredFile } from "../lib/attachments";
 import { forgetKeysOnLock, clearLocalFiles, deleteLocalFiles, forgetMaterialFile, ingestEmbeddedFiles, saveLocalFile, sealLocalFiles, unsealLocalFiles } from "../lib/attachmentFiles";
+import { applyDayTaskOrder } from "../lib/calendarTaskOrder";
 import { normalizeTaskPatch, taskStatusTransitionPatch } from "../lib/taskTimer";
 import {
   COLLECTIONS,
@@ -205,6 +206,7 @@ interface StudyState {
   setActiveView: (view: AppView) => void;
   updateSettings: (settings: Partial<UserSettings>) => Promise<void>;
   addTask: (task: Partial<Task> & Pick<Task, "title">) => Promise<void>;
+  reorderDayTasks: (day: string, ids: string[]) => Promise<void>;
   updateTask: (id: string, patch: Partial<Task>) => Promise<void>;
   toggleTask: (id: string) => Promise<void>;
   deleteTask: (id: string) => Promise<void>;
@@ -971,6 +973,15 @@ export const useStudyStore = create<StudyState>((set, get) => {
     addTask: async (task) => {
       set((state) => ({ tasks: [taskDefaults(task), ...state.tasks] }));
       await commit();
+    },
+
+    reorderDayTasks: async (day, ids) => {
+      const current = get().tasks;
+      const tasks = applyDayTaskOrder(current, day, ids);
+      if (tasks === current && !get().persistError) return;
+      if (tasks !== current) set({ tasks });
+      await commit();
+      if (get().persistError) throw new Error("Non è stato possibile salvare l’ordine sul dispositivo.");
     },
 
     updateTask: async (id, patch) => {

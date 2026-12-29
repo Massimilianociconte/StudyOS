@@ -59,8 +59,11 @@ conferma»; le eliminazioni hanno solo `id` e `confirm`. Le persone compaiono co
 elementi di persone nascoste non si vedono nemmeno all'agente. Le risposte sui dati
 condivisi contengono solo campi consentiti: niente file, copertine, cronometri,
 `sourceUid` né link non sicuri. Gli strumenti condivisi si caricano solo quando servono.
-Gli elenchi personali (attività, eventi, esami…) restano solo tuoi. Il server è alla
-versione 1.13.0 (`/health` la mostra dopo il deploy). La 1.13.0 impedisce le materie doppie anche
+Gli elenchi personali (attività, eventi, esami…) restano solo tuoi. La versione 1.14.0 (117 strumenti; `/health` la mostra dopo il deploy dell’hub) aggiunge
+`studyos_reorder_day_tasks`: «Riordina le attività del 30 dicembre per numero» oppure «Metti prima quelle più urgenti».
+Passa `day` nel fuso della persona e `order: "number" | "priority"`; `subjectId` permette di riordinare una sola materia negli slot che occupava. Non riscrive titoli, priorità, stato, scadenze né gli appuntamenti e non tocca gli altri calendari.
+Per aggiornare un elenco di strumenti memorizzato dal client, vedi [Ripubblicare dopo una modifica](#ripubblicare-dopo-una-modifica).
+Non occorre una migrazione SQL. La 1.13.0 impedisce le materie doppie anche
 quando l'agente non cerca prima: `studyos_create_subject` risponde `code: "conflict"` con
 `data.reason: "duplicate"` e `data.existing` (stesso nome a meno di maiuscole, accenti e spazi, o
 stesso insegnamento del catalogo: si usa quell'id) oppure `data.reason: "similar"` e

@@ -19,7 +19,7 @@ import {
 } from "./project";
 import { readAudit, readStoredPolicy } from "../lib/agentLocal";
 import { splitPages } from "./pageSplit";
-import { checkConsistencyTool, createReminderTool, deleteReminderTool, deleteSubjectTool, listReminders, listTags, mergeSubjectsTool, tagItems, updateReminderTool } from "./personalExtraTools";
+import { reorderDayTasksTool, checkConsistencyTool, createReminderTool, deleteReminderTool, deleteSubjectTool, listReminders, listTags, mergeSubjectsTool, tagItems, updateReminderTool } from "./personalExtraTools";
 import { linkedCounts } from "../lib/subjectLinks";
 import { gradeStats, isValidGrade, librettoEntries, missingGrades, projectedStats, recordedSubjectIds } from "../lib/grades";
 import { isGradePending, reviewStatus, subjectProgress, taskWeight } from "../lib/subjectProgress";
@@ -189,6 +189,8 @@ export const executeAgentTool = async (name: string, args: Args): Promise<AgentC
         return createSubject(args);
       case "studyos_update_subject":
         return updateSubject(args);
+      case "studyos_reorder_day_tasks":
+        return await reorderDayTasksTool(args);
       case "studyos_list_tasks":
         return listTasks(args);
       case "studyos_get_task":

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CLOUD_CLIENT_ID, CLOUD_TEXT, createCloudRunner, perItemConflicts, plannedRows } from "../src/agent/cloudRunner.ts";
+import { handleMcpRpc } from "../src/agent/mcp.ts";
+import { ResultLedger } from "../src/agent/ledger.ts";
+import { compareDayTasks } from "../src/lib/calendarTaskOrder.ts";
 import { CLOUD_UNAVAILABLE } from "../src/agent/catalog.ts";
 import { COLLECTIONS } from "../src/lib/collections.ts";
 
@@ -485,4 +488,59 @@ test("connettore remoto: stato e panoramica invitano a elaborare le richieste in
   assert.match(overview.data.learning.aiRequestsHint, /studyos_list_ai_requests/);
   // Leggere stato e panoramica non scrive nulla nel cloud.
   assert.equal(cloud.row("alice", "aiRequest", "aireq_9").payload.status, "pending");
+});
+
+test("riordina in chat le attività del giorno locale, senza cambiare scadenze, account o stato", async () => {
+  const { cloud, runner } = setup();
+  const day = "2026-12-30";
+  const due = "2026-12-29T23:30:00Z"; // 00:30 del 30 a Roma.
+  const entries = [
+    ["alice", "task1", "01 · Mattina", "medium", due, "done"],
+    ["alice", "task2", "02 · Pomeriggio", "urgent", due, "todo"],
+    ["alice", "task10", "10 · Sera", "high", due, "todo"],
+    ["alice", "altro", "00 · Ieri", "urgent", "2026-12-29T22:30:00Z", "todo"],
+    ["alice", "old", "00 · Archiviata", "urgent", due, "archived"],
+    ["bob", "privata", "Primo", "urgent", due, "todo"]
+  ];
+  for (const [user,id,title,priority,dueDate,status] of entries) {
+    cloud.seed(user, "task", { ...stamp("2026-11-01T10:00:00Z"), id, title, dueDate, priority, status, description:"Test", archived:false, tags:[], subtasks:[], attachmentIds:[], notes:"" });
+  }
+  // Protocollo MCP vero, RPC Supabase simulate e separate per account.
+  const call = (args, scopes) => handleMcpRpc(
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "studyos_reorder_day_tasks", arguments: args } },
+    { actor: { name:"Test", source:"oauth", scopes }, ledger:new ResultLedger(), connected:() => true,
+      invoke: () => { throw new Error("Non deve usare il browser"); },
+      cloud: { account:"Alice", run:(name, args) => runner.run(rome(A), name, args) } }
+  );
+  for (const [args, scopes] of [
+    [{day, order:"number"}, ["studyos:read"]],
+    [{day, order:"number", arbitraryPatch:{status:"done"}}, ["studyos:read","studyos:write"]],
+    [{day, order:"delete"}, ["studyos:read","studyos:write"]]
+  ]) {
+    assert.equal((await call(args, scopes)).result.isError, true);
+    assert.equal(cloud.calls.length, 0, "respinto prima di leggere o scrivere i dati");
+  }
+  const phases = [["priority", ["task2","task10","task1"]], ["number", ["task1","task2","task10"]]];
+  for (const [order, expected] of phases) {
+    const reply = (await call({ day, order }, ["studyos:read","studyos:write"])).result;
+    assert.equal(reply.isError, false, JSON.stringify(reply));
+    assert.deepEqual(JSON.parse(reply.content[0].text).data.orderedIds, expected);
+    // La UI deve mostrare esattamente lo stesso ordine della risposta.
+    assert.deepEqual(["task1","task2","task10"].map(id => cloud.row("alice","task",id).payload)
+      .sort(compareDayTasks).map(row => row.id), expected);
+    for (const [pos,id] of expected.entries()) {
+      const row = cloud.row("alice", "task", id).payload;
+      assert.deepEqual(row.calendarOrder, { dueDate:due, position:pos });
+      assert.equal(row.dueDate, due);
+      assert.equal(row.status, entries.find(entry => entry[1] === id)[5]);
+    }
+  }
+  const repeated = await runner.run(rome(A), "studyos_reorder_day_tasks", { day, order:"number" });
+  assert.equal(repeated.ok, true);
+  assert.equal(cloud.calls.filter(c=>c.fn==="studyos_agent_push").length, 2, "ripetere non scrive");
+  for (const [owner,id] of [["alice","altro"],["alice","old"],["bob","privata"]]) {
+    assert.equal(cloud.row(owner,"task",id).payload.calendarOrder, undefined);
+  }
+  const invalid = await runner.run(rome(A), "studyos_reorder_day_tasks", { day:"2026-02-31", order:"number" });
+  assert.equal(invalid.ok, false);
 });

@@ -12,6 +12,7 @@ import type { Holiday } from "../../lib/holidays";
 import { CALENDAR_TEXT, CALENDAR_VIEW_TEXT } from "../../lib/labels/calendar";
 import { holidaysByDay, overdueForAgenda } from "../../lib/calendarRender";
 import { HolidayChip, HolidaysNote, useEventTheme } from "./bars";
+import { DayTaskList } from "./DayTaskList";
 import { ExamChip, TaskChip } from "./chips";
 import { EventRow, eventsByListDay } from "./DayList";
 import { defaultStartFor } from "./shared";
@@ -126,10 +127,8 @@ export function Agenda({
                 </li>
               ))}
               {section.tasks.length ? (
-                <li className="grid grid-cols-[minmax(0,1fr)] gap-1 px-2.5 py-1 sm:grid-cols-2">
-                  {section.tasks.map((task) => (
-                    <TaskChip key={task.id} task={task} handlers={handlers} roomy />
-                  ))}
+                <li className="px-2.5 py-1">
+                  <DayTaskList day={todayYmd(section.day)} tasks={section.tasks} handlers={handlers} roomy />
                 </li>
               ) : null}
             </ul>

@@ -279,6 +279,8 @@ export interface EventOccasion {
 }
 
 export interface Task extends BaseEntity {
+  /** Ordine manuale nel calendario, valido solo per la scadenza salvata. */
+  calendarOrder?: { dueDate: string; position: number };
   title: string;
   description: string;
   priority: "low" | "medium" | "high" | "urgent";
